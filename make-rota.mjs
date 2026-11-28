@@ -442,6 +442,8 @@ export function makeRotaTool(opts = {}) {
     if (ex.bad.length) throw new MakeRotaError('BAD_EXCLUDE', `exclude could not be read: ${ex.bad.join(' ')}`);
     built = buildDates({ start, end, weekdays, exclude: ex.dates, lang });
     if (built.error) throw new MakeRotaError(built.error, { END_BEFORE_START: 'end is before start', TOO_LONG: `the period can be up to ${LIMITS.spanDays} days`, NO_WEEKDAY: 'choose at least one weekday', BAD_DATE: 'bad date' }[built.error]);
+    // 当番日が0日だと表は空のまま ok に見え、返すリンク（encodeShare）は decodeShare で読めない。表を作らずに止める
+    if (!built.dates.length) throw new MakeRotaError('NO_DUTY_DAYS', 'there are no duty days: no chosen weekday falls in the period, or every such day is a holiday or excluded');
     const unavailable = unavailableOf(opts, members);
     const r = solveRota({ dates: built.dates, perDay, members, unavailable });
     const id = typeof opts.id === 'string' && /^[0-9a-z]{1,12}$/.test(opts.id) ? opts.id : randomBytes(4).toString('hex').slice(0, 6);

@@ -5810,6 +5810,10 @@ console.log('all tests passed');
   assert.equal(c.ok, true);
   // エラー
   assert.throws(() => makeRotaTool({ start: '2026-12-01', end: '2026-12-31' }), (e) => e instanceof MakeRotaError && e.code === 'BAD_MEMBERS');
+  // 当番日が0日（土曜1日だけの期間に既定の月〜金・全日を除外）は ok にせず、読めないリンクも返さない
+  assert.throws(() => makeRotaTool({ start: '2026-12-05', end: '2026-12-05', members: 4 }), (e) => e instanceof MakeRotaError && e.code === 'NO_DUTY_DAYS');
+  assert.throws(() => makeRotaTool({ start: '2026-12-07', end: '2026-12-08', members: 4, exclude: '12/7 12/8' }), (e) => e.code === 'NO_DUTY_DAYS');
+  assert.equal(makeRotaTool({ start: '2026-12-05', end: '2026-12-07', members: 4 }).rota.length, 1, '境界: 月曜1日だけなら作る');
   assert.throws(() => makeRotaTool({ start: '2026-12-01', end: '2026-12-31', members: 5, swaps: [{ date: '2026-12-01', to: 1 }] }), (e) => e.code === 'SWAPS_NEED_BASE');
   assert.throws(() => makeRotaTool({ baseLink: 'https://tools.first-ch.com/toban/#a=zz' }), (e) => e.code === 'BAD_LINK');
   assert.throws(() => makeRotaTool({ baseLink: r.shareUrl, swaps: [{ date: '2026-12-03', to: 1 }] }), (e) => e.code === 'BAD_SWAP');
