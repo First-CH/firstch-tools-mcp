@@ -121,6 +121,7 @@ try {
     'openapi_doc_generate',
     'px_rem_convert',
     'qr_generate',
+    'quote_cover_memo',
     'hidden_instruction_scan',
     'kuronuri_tail',
     'renkyu_pair_plan',
@@ -1022,6 +1023,18 @@ try {
   assert.deepEqual(mr2.ics.dates, ['2026-12-03']);
   const mrErr = await request('tools/call', { name: 'make_rota', arguments: { start: '2026-12-01', end: '2026-12-31', members: 1 } }, 2013);
   assert.ok(mrErr.result?.isError || mrErr.error, `make_rota should reject members 1: ${JSON.stringify(mrErr)}`);
+
+  // quote_cover_memo: 含まないもの2件・未確定1件（時期なし）から3つの文と印。formats で絞れる・date の形の誤りはエラー
+  const qc = await callTool('quote_cover_memo', { subject: 'サイトの保守', excluded: 'サーバー代\n新しいページ', pending: ['移転先'], date: '2026-12-01' }, 2021);
+  assert.match(qc.mail, /【お見積りに含まれないもの】\n・サーバー代\n・新しいページ/);
+  assert.match(qc.ringi, /承認をお願いしたいこと/);
+  assert.match(qc.markdown, /^# 見積の背景メモ：サイトの保守/);
+  assert.deepEqual(qc.notes.map((n) => n.code), ['premises', 'pending']);
+  const qcEn = await callTool('quote_cover_memo', { excluded: ['Hosting'], formats: ['mail'], lang: 'en' }, 2022);
+  assert.deepEqual(Object.keys(qcEn.files), ['mail']);
+  assert.equal(qcEn.ringi, undefined);
+  const qcErr = await request('tools/call', { name: 'quote_cover_memo', arguments: { date: '12/01' } }, 2023);
+  assert.ok(qcErr.result?.isError || qcErr.error, `quote_cover_memo should reject a bad date: ${JSON.stringify(qcErr)}`);
 
   // app_*: 偽の API へ POST し、応答の JSON をそのまま返す・API のエラーは isError になる
   const appMeta = await callTool('app_meta_check', { url: 'https://example.com/' }, 200);

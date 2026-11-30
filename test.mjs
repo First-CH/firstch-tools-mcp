@@ -5836,3 +5836,47 @@ console.log('all tests passed');
   }
   console.log('ok make_rota');
 }
+
+// ==================== quote_cover_memo ====================
+{
+  const { quoteCoverMemoTool, SoufuMemoError, splitItems } = await import('./quote-cover-memo.mjs');
+  const r = quoteCoverMemoTool({
+    subject: 'コーポレートサイトのリニューアル', sender: '見本デザイン事務所 田中', recipient: '株式会社サンプル商事 佐藤様',
+    amount: '880,000円（税込）', premises: '・ページは10まで\n・文章は御社からご支給', excluded: ['写真の撮影', '公開後の保守'],
+    pending: 'フォームの送り先（12月中旬の打ち合わせで決める）\n募集職種の数', decisions: '値引き（5%まで当方で判断）', date: '2026-12-01',
+  });
+  assert.match(r.mail, /^株式会社サンプル商事 佐藤様\n\nいつもお世話になっております。見本デザイン事務所 田中です。/);
+  assert.match(r.mail, /【お見積りに含まれないもの】\n・写真の撮影\n・公開後の保守\n/);
+  assert.ok(!r.mail.includes('【この内容にした理由】'), '空の欄は省く');
+  assert.match(r.ringi, /※ 見積の項目は先方の書き方のままです/);
+  assert.match(r.ringi, /\n6\. 承認をお願いしたいこと\n/);
+  assert.match(r.markdown, /## なぜこう決めたか\n\n- 記載なし\n/);
+  assert.deepEqual(r.notes.map((n) => n.code), ['pending']);
+  assert.deepEqual(r.notes[0].items, [2]);
+  assert.deepEqual(r.counts, { premises: 2, excluded: 2, pending: 2, decisions: 1, reasons: 0 });
+  assert.equal(r.files.markdown, 'quote-notes-2026-12-01-memo.md');
+  const only = quoteCoverMemoTool({ excluded: 'Hosting', formats: ['markdown'], lang: 'en', date: '2026-12-01' });
+  assert.deepEqual(Object.keys(only), ['lang', 'markdown', 'notes', 'counts', 'files']);
+  assert.match(only.markdown, /^# Background notes for the quote\n/);
+  assert.deepEqual(only.notes.map((n) => n.code), ['premises', 'subject']);
+  assert.match(quoteCoverMemoTool({}).files.mail, /^quote-notes-\d{4}-\d{2}-\d{2}-mail\.txt$/, '既定の作成日は今日');
+  assert.deepEqual(splitItems('1. a\n12.5万円'), ['a', '12.5万円']);
+  assert.throws(() => quoteCoverMemoTool({ date: '2026/12/01' }), (e) => e instanceof SoufuMemoError && e.code === 'BAD_DATE');
+  assert.throws(() => quoteCoverMemoTool({ formats: ['pdf'] }), (e) => e.code === 'BAD_FORMAT');
+  assert.throws(() => quoteCoverMemoTool({ premises: Array.from({ length: 51 }, (_, i) => 'p' + i) }), (e) => e.code === 'TOO_MANY');
+
+  // サイト側の正本（site/soufu-haikei-memo/lib.mjs）とコアがバイト一致するか（隣に FirstCHTools があるときだけ）
+  const { existsSync, readFileSync } = await import('node:fs');
+  const { join, dirname } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const here = dirname(fileURLToPath(import.meta.url));
+  const site = [process.env.FIRSTCH_TOOLS_REPO, join(here, '..', 'FirstCHTools'), join(here, '..', 'firstchtools')]
+    .filter(Boolean).map((p) => join(p, 'site', 'soufu-haikei-memo', 'lib.mjs')).find((p) => existsSync(p));
+  const core = (src) => src.slice(src.indexOf('// ===== ここからコア'), src.indexOf('// ===== ここまでコア'));
+  if (!site) console.log('  skip - quote-cover-memo.mjs と site/soufu-haikei-memo/lib.mjs の突合（FirstCHTools が見つからない）');
+  else {
+    assert.equal(core(readFileSync(join(here, 'quote-cover-memo.mjs'), 'utf8')), core(readFileSync(site, 'utf8')), 'quote-cover-memo.mjs のコアが site/soufu-haikei-memo/lib.mjs と違う');
+    console.log('  ok - quote-cover-memo.mjs のコアは site/soufu-haikei-memo/lib.mjs と同一');
+  }
+  console.log('ok quote_cover_memo');
+}

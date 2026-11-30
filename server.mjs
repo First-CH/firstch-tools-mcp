@@ -59,6 +59,7 @@ import { romajiNameTool } from './romaji-name.mjs';
 import { hiddenInstructionTool } from './hidden-instruction.mjs';
 import { shiftNoticeTool } from './shift-notice.mjs';
 import { makeRotaTool } from './make-rota.mjs';
+import { quoteCoverMemoTool } from './quote-cover-memo.mjs';
 import { replyCheckTool } from './reply-check.mjs';
 import { llmsTxtTool } from './llms-txt.mjs';
 
@@ -2398,6 +2399,42 @@ registerTool(
       unavailable: opts.unavailable, exclude: opts.exclude, title: opts.title, baseLink: opts.base_link,
       swaps: opts.swaps, member: opts.member, lang: opts.lang,
     }));
+  },
+);
+
+registerTool(
+  'quote_cover_memo',
+  {
+    title: '見積書に添える「前提・含まない・未確定」をメール本文・稟議用の説明文・AI用 Markdown の3つにする',
+    description:
+      '見積書・提案書を送るときに添える背景メモを作る（tools.first-ch.com/soufu-haikei-memo/ と同一ロジック）。' +
+      'subject（件名）・sender（送り手）・recipient（宛先）・amount（金額）・schedule（納期・期間）・validity（見積の有効期限）と、' +
+      'premises（前提条件）・excluded（含まないもの）・pending（未確定事項）・decisions（送り手の判断が要る事項＝値引き・日程など）・reasons（なぜこう決めたか）を渡す。' +
+      '5つの欄はどれも「1行1件の文字列」か「文字列の配列」で、行頭の「・」「-」「1.」「(1)」「①」などは外す。' +
+      'mail はメール本文に貼るプレーンテキスト（空の欄は省く）、ringi は受け手が上司へ回すための稟議用の説明文の雛形（見出しを受け手の側から書き、項目に「御社」「当方」〔en は you・we〕があれば誰のことかを注記、承認をお願いしたいことは【】の欄で残す）、' +
+      'markdown は受け手のAIに読ませる用（書いていない欄は「記載なし」・推測で補わないよう頼む一文つき）。' +
+      'notes は抜けの印（excluded・premises・subject が空／pending の行に日付や「打ち合わせの後」などの時期の言葉が無い＝items に何件目か）で、印があっても文は作る。files は保存用のファイル名（.txt・.md）。' +
+      '上限は各項目200字・各欄50件・1件500字。共有リンクの発行・閲覧の追跡・質問の受付・AIによる要約・金額の計算はしない。完全ローカル処理・ネットワーク送信なし。',
+    inputSchema: {
+      subject: z.string().max(200).optional().describe('件名（例: コーポレートサイトのリニューアル）'),
+      sender: z.string().max(200).optional().describe('送り手（例: ○○事務所 田中）'),
+      recipient: z.string().max(200).optional().describe('宛先（例: ○○株式会社 佐藤様）'),
+      amount: z.string().max(200).optional().describe('金額（自由な書き方。例: 880,000円（税込））'),
+      schedule: z.string().max(200).optional().describe('納期・期間（例: ご発注から8週間）'),
+      validity: z.string().max(200).optional().describe('見積の有効期限（例: 発行日から30日）'),
+      premises: z.union([z.string().max(30000), z.array(z.string().max(500)).max(50)]).optional().describe('前提条件（1行1件か配列）'),
+      excluded: z.union([z.string().max(30000), z.array(z.string().max(500)).max(50)]).optional().describe('含まないもの（1行1件か配列）'),
+      pending: z.union([z.string().max(30000), z.array(z.string().max(500)).max(50)]).optional().describe('未確定事項（いつ決まるかも書く。1行1件か配列）'),
+      decisions: z.union([z.string().max(30000), z.array(z.string().max(500)).max(50)]).optional().describe('送り手の判断が要る事項（値引き・日程など。1行1件か配列）'),
+      reasons: z.union([z.string().max(30000), z.array(z.string().max(500)).max(50)]).optional().describe('なぜこう決めたか（1行1件か配列）'),
+      date: z.string().max(10).optional().describe('作成日（YYYY-MM-DD。既定は今日）。Markdown とファイル名に入る'),
+      formats: z.array(z.enum(['mail', 'ringi', 'markdown'])).max(3).optional().describe("返す文（既定は3つとも）"),
+      lang: z.enum(['ja', 'en']).optional().describe("文の言語（既定 'ja'）"),
+    },
+  },
+  async (opts) => {
+    await logUsage('quote_cover_memo');
+    return asText(quoteCoverMemoTool(opts));
   },
 );
 
