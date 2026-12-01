@@ -311,11 +311,18 @@ export function encodeSjis(text, replace, replaceDependent) {
     e.missing = missing;
     throw e;
   }
-  const buf = new Uint8Array(text.length * 2 + 16);
+  // 置き換えは元の字より長くなりうる（𩸽→ほっけ・㍍→メートル）ので、足りなくなったら倍に広げる。
+  // Uint8Array は範囲の外への書き込みを黙って捨てるため、固定の長さで確保すると末尾が切れる
+  let buf = new Uint8Array(text.length * 2 + 16);
   let n = 0, k = 0;
   const put = (s) => {
     for (const ch of s) {
       const b = sjisCode(ch.codePointAt(0));
+      if (n + b.length > buf.length) {
+        const wide = new Uint8Array(Math.max(buf.length * 2, n + b.length));
+        wide.set(buf.subarray(0, n));
+        buf = wide;
+      }
       for (const x of b) buf[n++] = x;
     }
   };

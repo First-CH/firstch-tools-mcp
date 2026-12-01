@@ -5859,6 +5859,10 @@ console.log('all tests passed');
   assert.deepEqual(scanSjis('〜髙').map((x) => x.level), ['alt', 'dep']);
   assert.deepEqual([...convertCsv('〜髙', { to: 'shift_jis', newline: 'keep' }).bytes], [0x81, 0x60, 0xfb, 0xfc]);
   assert.deepEqual([...convertCsv('髙', { to: 'shift_jis', replace: { '髙': '高' }, replaceDependent: true }).bytes], [0x8d, 0x82]);
+  // 置き換えが元の字より長くても末尾が切れない（𩸽→ほっけ・㍍→メートル。書き出し先を固定の長さで取っていた）
+  const longSrc = Array.from({ length: 40 }, () => '𩸽'.repeat(10) + '㍍').join('\n') + '\n最後';
+  const long = convertCsv(longSrc, { to: 'shift_jis', newline: 'lf', replace: { '𩸽': 'ほっけ', '㍍': 'メートル' }, replaceDependent: true });
+  assert.equal(new TextDecoder('shift_jis').decode(long.bytes), longSrc.replace(/𩸽/g, 'ほっけ').replace(/㍍/g, 'メートル'));
   // UTF-8 BOM で書くと BOM が1つだけ付く（元の BOM を二重にしない）
   const bom = convertCsv(new Uint8Array([0xef, 0xbb, 0xbf, 0x61, 0x0a]), { to: 'utf-8-bom' }).bytes;
   assert.deepEqual([...bom], [0xef, 0xbb, 0xbf, 0x61, 0x0d, 0x0a]);
