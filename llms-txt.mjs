@@ -161,6 +161,17 @@ function locOf(block, prefix) {
 
 const looksLikeUrl = (s) => /^https?:\/\/\S+$/i.test(s) || /^\/\S*$/.test(s);
 const unAngle = (s) => (/^<\S+>$/.test(s) ? s.slice(1, -1) : s);
+// 文の中の http(s) の URL（最初の1つ）。末尾の句読点・閉じ括弧は URL に含めない
+const URL_IN_TEXT = /https?:\/\/[^\s<>"'|｜、。「」（）]+/i;
+function urlInText(s) {
+  const m = URL_IN_TEXT.exec(s);
+  if (!m) return '';
+  let u = m[0];
+  while (/[.,;:!?)\]}]$/.test(u)) u = u.slice(0, -1);
+  return /^https?:\/\/[^/?#]+/i.test(u) ? u : '';
+}
+/** sitemap のファイルの URL らしいか（.xml・.xml.gz で終わる） */
+const isSitemapUrl = (u) => /\.xml(?:\.gz)?(?:[?#].*)?$/i.test(u);
 
 /** 1行のリストの中身（行頭の「- 」を除いたもの）から [名前](url): 説明 を読む。読めなければ null */
 export function parseLinkItem(s) {
@@ -226,9 +237,10 @@ export function parseLinkItem(s) {
 }
 
 /**
- * 貼り付けた sitemap.xml か URL の一覧（1行1URL・「URL<TAB>題名」・「- [題名](URL)」・「- URL」・「<URL>」）を読む。
- * kind: sitemap / sitemapindex（children に子の sitemap の URL）/ list / empty / tooLong。
- * 題名が無ければ titleFromUrl で仮に作る（guessed: true）。
+ * 貼り付けた sitemap.xml か URL の一覧（1行1URL・「URL<TAB>題名」・「題名 | URL | 説明」・「- [題名](URL)」・「- URL」・「<URL>」・
+ * 表をコピーした文の中の http(s) の URL）を読む。
+ * kind: sitemap / sitemapindex（children に子の sitemap の URL）/ sitemapUrls（一覧が sitemap のファイルの URL だけ。children に入れる）/
+ * list / empty / tooLong。題名が無ければ titleFromUrl で仮に作る（guessed: true）。
  */
 export function parseImport(text) {
   const out = { kind: 'empty', items: [], children: [], skipped: [], truncated: 0 };
@@ -270,7 +282,22 @@ export function parseImport(text) {
       if (p && p.url) { push(p.url, p.title, p.note); return; }
       line = li[1].trim();
     }
-    if (line.includes('\t')) {
+    // Markdown の表の区切りの行（|---|---|）は黙って飛ばす
+    if (/^[|｜:\-\s]+$/.test(line) && /-/.test(line)) return;
+    if (/[|｜]/.test(line) && !line.includes('\t')) {
+      // 「題名 | URL | 説明」（前後の | は Markdown の表の形）
+      const cells = line.split(/[|｜]/).map((c) => unAngle(c.trim()));
+      while (cells.length && !cells[0]) cells.shift();
+      while (cells.length && !cells[cells.length - 1]) cells.pop();
+      const k = cells.findIndex(looksLikeUrl);
+      if (k >= 0) {
+        const before = cells.slice(0, k).filter(Boolean);
+        const after = cells.slice(k + 1).filter(Boolean);
+        if (before.length) push(cells[k], before.join(' '), after.join(' '));
+        else push(cells[k], after[0] || '', after.slice(1).join(' '));
+        return;
+      }
+    } else if (line.includes('\t')) {
       const cols = line.split('\t').map((c) => unAngle(c.trim())).filter(Boolean);
       const k = cols.findIndex(looksLikeUrl);
       if (k >= 0) { push(cols[k], cols.filter((_, n) => n !== k).join(' '), ''); return; }
@@ -279,8 +306,16 @@ export function parseImport(text) {
       const first = unAngle(sp < 0 ? line : line.slice(0, sp));
       if (looksLikeUrl(first)) { push(first, sp < 0 ? '' : line.slice(sp + 1), ''); return; }
     }
+    // 表などをコピーした文: 行の中の http(s) の URL を1つ拾う（題名は URL から仮に作る）
+    const found = urlInText(line);
+    if (found) { push(found, '', ''); return; }
     out.skipped.push({ line: i + 1, text: line.slice(0, 200) });
   });
+  if (out.items.length && !out.truncated && out.items.every((it) => isSitemapUrl(it.url))) {
+    out.kind = 'sitemapUrls';
+    out.children = out.items.map((it) => it.url);
+    out.items = [];
+  }
   return out;
 }
 
@@ -323,7 +358,8 @@ function escapeHeading(t) {
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 
-// 本文の行頭の # と、文の直後の === / --- を見出しにならないよう逃がす（コードブロックの中は触らない）
+// 本文の行頭の # ・## と、文の直後の === / --- を H1・H2 にならないよう逃がす（コードブロックの中は触らない）。
+// H3 以下の見出し（### ）は v2.1 で本文に書けるのでそのまま
 function escapeBody(s) {
   const lines = s.split('\n');
   let fence = '';
@@ -337,7 +373,7 @@ function escapeBody(s) {
       continue;
     }
     if (f) { fence = f[1]; prevText = false; continue; }
-    if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(l)) lines[i] = l.replace(/#/, '\\#');
+    if (/^ {0,3}#{1,2}(?:[ \t]|$)/.test(l)) lines[i] = l.replace(/#/, '\\#');
     else if (prevText && /^ {0,3}(?:=+|-+)[ \t]*$/.test(l)) lines[i] = l.replace(/[=-]/, (c) => '\\' + c);
     prevText = /\S/.test(l);
   }
@@ -345,7 +381,8 @@ function escapeBody(s) {
 }
 
 /**
- * llms.txt を組み立てる。spec: { siteName, summary?, notes?, sections?: [{ title, links: [{ title, url, note? }] }] }
+ * llms.txt を組み立てる。spec: { siteName, summary?, notes?, sections?: [{ title, summary?, links: [{ title, url, note? }] }] }
+ * セクションの summary は見出しの直後の短い説明の段落（v2.1）。1行にまとめ、行頭の記号はリストや見出しにならないよう逃がす。
  * 返り値: { text, warnings: [{ section, row, code, level, dropped, ref? }], stats: { sections, links } }。
  * row が -1 の警告はセクションそのものへの指摘。dropped が真の行・セクションは出力に入れていない
  * （題名か URL の無い行・javascript: などの URL・http(s) なのに読めない URL・同じ URL の2つ目以降）。
@@ -384,7 +421,7 @@ export function buildLlmsTxtDetailed(spec = {}) {
       const prev = seen.get(chk.key);
       if (prev) { warn(si, ri, 'dupUrl', 'warn', true, prev); return; }
       seen.set(chk.key, { section: si, row: ri });
-      if (chk.code !== 'ok') warn(si, ri, chk.code, 'warn', false);
+      if (chk.code !== 'ok') warn(si, ri, chk.code, chk.code === 'relative' ? 'info' : 'warn', false);
       const enc = encodeLinkUrl(u);
       if (enc !== u) warn(si, ri, 'encoded', 'info', false);
       lines.push(`- [${escapeLinkText(t)}](${enc})${n ? ': ' + n : ''}`);
@@ -397,7 +434,8 @@ export function buildLlmsTxtDetailed(spec = {}) {
     const k = title.toLowerCase();
     if (titles.has(k)) warn(si, -1, 'dupSection', 'warn', false, { section: titles.get(k), row: -1 });
     else titles.set(k, si);
-    parts.push(`## ${escapeHeading(title)}\n\n${lines.join('\n')}`);
+    const ss = oneLine(sec.summary).replace(/^(?:[-*+>#]|\d{1,9}[.)])/, (c) => '\\' + c);
+    parts.push(`## ${escapeHeading(title)}\n\n${ss ? ss + '\n\n' : ''}${lines.join('\n')}`);
     linkCount += lines.length;
     secCount++;
   });
@@ -430,17 +468,42 @@ const SETEXT = /^ {0,3}(=+|-+)[ \t]*$/;
 const LIST_ITEM = /^( *)(?:[-*+]|\d{1,9}[.)])(?:[ \t]+(.*))?$/;
 
 /**
+ * 点検の項目（画面とテストが同じ一覧を使う）。各指摘の code はどれか1つの項目に入る（tooLong は点検そのものをしない）。
+ * level が info の指摘は参考で、項目の「問題あり」には数えない。
+ */
+export const LINT_ITEMS = [
+  { id: 'h1', codes: ['empty', 'noH1', 'h1NotFirst', 'multiH1', 'emptyH1'] },
+  { id: 'summary', codes: ['noSummary', 'summaryPosition'] },
+  { id: 'h2', codes: ['emptySectionTitle', 'dupSection', 'subheading', 'headingInBody', 'noSections'] },
+  { id: 'item', codes: ['nonListInSection', 'continuation', 'itemNoLink', 'emptyLinkText', 'noteFormat'] },
+  { id: 'url', codes: ['urlSpace', 'emptyUrl', 'badUrl', 'unsafe', 'relativeUrl', 'hostLike', 'protocolRelative', 'otherScheme', 'badBaseUrl', 'multiBaseUrl'] },
+  { id: 'dup', codes: ['dupLink'] },
+  { id: 'emptySec', codes: ['noLinks'] },
+];
+
+/** 点検の結果を項目ごとにまとめる。返り値: [{ id, problems（error・warn の数）, notes（info の数） }] */
+export function lintItems(issues) {
+  return LINT_ITEMS.map((it) => {
+    const mine = (issues || []).filter((i) => it.codes.includes(i.code));
+    return { id: it.id, problems: mine.filter((i) => i.level !== 'info').length, notes: mine.filter((i) => i.level === 'info').length };
+  });
+}
+
+const BASE_URL_LINE = /^ {0,3}Base URL:[ \t]*(\S*)[ \t]*$/i;
+
+/**
  * 既存の llms.txt を仕様に照らして点検する。返り値:
- * { ok（error が無い）, issues: [{ line, code, level, ref?, detail? }], stats: { title, sections: [{ title, line, links }], links },
+ * { ok（error が無い）, issues: [{ line, code, level, ref?, detail? }], stats: { title, sections: [{ title, line, links }], links, baseUrl },
  *   spec（編集画面へ戻すための siteName・summary・notes・sections） }。line は1始まり（0はファイル全体）。
  * リストの字下げした続きの行・入れ子のリスト・山括弧の URL・Setext 形式の見出し（=== / ---）は Markdown どおりに読む。
+ * v2.1 の書き方（Base URL の行・本文の H3 以下の見出し・セクションの頭の短い説明の段落・相対 URL）は指摘しない。
  */
 export function lintLlmsTxt(text) {
   const src = String(text ?? '');
   const issues = [];
   const add = (line, code, level, extra) => issues.push(Object.assign({ line, code, level }, extra || {}));
   const spec = { siteName: '', summary: '', notes: '', sections: [] };
-  const stats = { title: '', sections: [], links: 0 };
+  const stats = { title: '', sections: [], links: 0, baseUrl: '' };
   if (src.length > LIMITS.lintChars) {
     add(0, 'tooLong', 'error');
     return { ok: false, issues, stats, spec };
@@ -462,6 +525,8 @@ export function lintLlmsTxt(text) {
   const body = [];
   const seenUrl = new Map();
   const seenSec = new Map();
+  let base = null;
+  let baseLine = 0;
   const heading = (ln, level, title) => {
     if (level === 1) {
       if (h1Line) { add(ln, 'multiH1', 'error', { ref: h1Line }); return; }
@@ -477,13 +542,13 @@ export function lintLlmsTxt(text) {
       const k = title.toLowerCase();
       if (title && seenSec.has(k)) add(ln, 'dupSection', 'warn', { ref: seenSec.get(k) });
       else if (title) seenSec.set(k, ln);
-      if (k === 'optional' && title !== 'Optional') add(ln, 'optionalCase', 'info');
-      cur = { title, line: ln, links: 0 };
+      cur = { title, line: ln, links: 0, para: 0 };
       stats.sections.push(cur);
-      spec.sections.push({ title, links: [] });
-    } else {
-      add(ln, state === 'sections' ? 'subheading' : 'headingInBody', 'warn');
+      spec.sections.push({ title, summary: '', links: [] });
+    } else if (state === 'sections') {
+      add(ln, 'subheading', 'warn');
     }
+    // H3 以下の見出しは、最初の H2 より前（本文）なら仕様どおり（v2.1）
   };
   const checkLink = (ln, p) => {
     cur.links++;
@@ -497,9 +562,14 @@ export function lintLlmsTxt(text) {
       else if (chk.code === 'invalid') add(ln, 'badUrl', 'error', { detail: p.url.slice(0, 200) });
       else if (chk.code === 'unsafe') add(ln, 'unsafe', 'error');
       else {
-        if (chk.code !== 'ok') add(ln, chk.code === 'relative' ? 'relativeUrl' : chk.code, 'warn');
-        if (seenUrl.has(chk.key)) add(ln, 'dupLink', 'warn', { ref: seenUrl.get(chk.key) });
-        else seenUrl.set(chk.key, ln);
+        let key = chk.key;
+        if (chk.code === 'relative') {
+          // Base URL があればそれで解決する。無ければ llms.txt を取得した URL から解決される（参考として伝える）
+          if (base) { try { key = new URL(encodeLinkUrl(p.url), base).href; } catch { /* 解決できなければ文字のまま比べる */ } }
+          else add(ln, 'relativeUrl', 'info');
+        } else if (chk.code !== 'ok') add(ln, chk.code, 'warn');
+        if (seenUrl.has(key)) add(ln, 'dupLink', 'warn', { ref: seenUrl.get(key) });
+        else seenUrl.set(key, ln);
       }
     }
     spec.sections[spec.sections.length - 1].links.push({ title: p.title, url: p.url, note: p.note });
@@ -537,6 +607,14 @@ export function lintLlmsTxt(text) {
     if (h) {
       inItem = false;
       if (state === 'start') state = 'afterH1';
+      if (h.level >= 3 && state !== 'sections') {
+        // 本文の H3 以下の見出しは本文として持つ（編集画面へ戻したときに消えない）
+        if (prevKind === 'quote' || prevKind === 'blank-after-quote') summaryDone = true;
+        state = 'body';
+        body.push(raw);
+        prevKind = 'heading';
+        continue;
+      }
       heading(ln, h.level, h.title);
       prevKind = 'heading';
       continue;
@@ -554,6 +632,26 @@ export function lintLlmsTxt(text) {
       continue;
     }
     if (state === 'start') state = 'afterH1';
+    const bu = !li && !isQuote && state !== 'sections' ? BASE_URL_LINE.exec(raw) : null;
+    if (bu) {
+      inItem = false;
+      if (prevKind === 'quote' || prevKind === 'blank-after-quote') summaryDone = true;
+      if (baseLine) add(ln, 'multiBaseUrl', 'warn', { ref: baseLine });
+      else {
+        baseLine = ln;
+        if (checkUrl(bu[1]).code !== 'ok') add(ln, 'badBaseUrl', 'error', { detail: bu[1].slice(0, 200) });
+        else {
+          const b = new URL(encodeLinkUrl(bu[1]));
+          if (!b.pathname.endsWith('/')) b.pathname += '/';   // 仕様: 末尾に / が無ければ足して読む
+          base = b.href;
+          stats.baseUrl = base;
+        }
+      }
+      state = 'body';
+      body.push(raw);
+      prevKind = 'other';
+      continue;
+    }
     if (isQuote) {
       inItem = false;
       if (state === 'afterH1' && !summaryDone && (prevKind === 'heading' || prevKind === 'quote' || prevKind === 'blank') && h1Line) {
@@ -563,7 +661,7 @@ export function lintLlmsTxt(text) {
       }
       if (state === 'sections') add(ln, 'nonListInSection', 'warn');
       else {
-        if (!summaryDone && !quote.length) add(ln, 'summaryPosition', 'warn');
+        if (!summaryDone && !quote.length) add(ln, 'summaryPosition', 'warn', { h1Rel: true });
         state = 'body';
         body.push(raw);
       }
@@ -595,6 +693,14 @@ export function lintLlmsTxt(text) {
         continue;
       }
       inItem = false;
+      // セクションの頭の短い説明の段落（リストより前・段落1つ）は仕様どおり（v2.1）
+      if (cur && !cur.links && !isQuote && (cur.para === 0 || (cur.para === 1 && prevKind === 'other'))) {
+        cur.para = 1;
+        const last = spec.sections[spec.sections.length - 1];
+        last.summary = last.summary ? last.summary + ' ' + t : t;
+        prevKind = 'other';
+        continue;
+      }
       add(ln, 'nonListInSection', 'warn');
       prevKind = 'other';
       continue;
@@ -605,7 +711,12 @@ export function lintLlmsTxt(text) {
     body.push(raw);
     prevKind = li ? 'item' : 'other';
   }
-  if (!h1Line) add(firstContent || 1, 'noH1', 'error');
+  if (!h1Line) {
+    // H1 が無いときの「要約の位置」は H1 が無いことの言い換えなので、H1 の指摘だけにする
+    for (let k = issues.length - 1; k >= 0; k--) if (issues[k].h1Rel) issues.splice(k, 1);
+    add(firstContent || 1, 'noH1', 'error');
+  }
+  for (const x of issues) delete x.h1Rel;
   if (h1Line && !quote.length) add(h1Line, 'noSummary', 'info');
   for (const s of stats.sections) if (!s.links && s.title) add(s.line, 'noLinks', 'warn');
   if (!stats.sections.length) add(0, 'noSections', 'info');
@@ -626,24 +737,23 @@ export const MESSAGES = {
     protocolRelative: '// で始まる URL です。https: を付けた URL にすると確実です。',
     hostLike: 'https:// が無いため、相対 URL として扱われます。ドメインから書くなら https:// を付けてください。',
     dupUrl: '同じ URL が{ref}にあります。2つ目以降は出力していません。',
-    relative: '相対 URL です。仕様上は使えますが、https:// からの URL にするとどのサイトのページか確実に伝わります。',
+    relative: '相対 URL です。v2.1 の仕様で使えます。補足説明に「Base URL: https://…/」の行を書くと、貼り付けて読まれたときもどのサイトのページか伝わります。',
     encoded: 'URL の空白・括弧などを %20 などに置き換えて出力しました。',
     emptySection: 'リンクが1つも出力されないため、このセクションは出力していません。',
     noSectionTitle: 'セクションの見出しが空のため、このセクションは出力していません。',
     dupSection: '同じ見出しのセクションが{ref}にもあります。',
     tooLong: '長すぎるため点検していません（50万字まで）。',
     empty: '中身がありません。',
-    noH1: '最初の行が「# サイト名」（H1）になっていません。H1 は仕様で唯一の必須項目です。',
-    h1NotFirst: 'H1 の前に別の行があります。H1 はファイルの先頭に置きます。',
-    multiH1: 'H1 が2つ以上あります（最初の H1 は{ref}）。H1 は1つだけにします。',
-    emptyH1: 'H1 に名前がありません。',
-    noSummary: 'H1 の直後に引用ブロック（> で始まる要約）がありません。必須ではありません。',
-    summaryPosition: '引用ブロックが H1 の直後にありません。仕様では要約は H1 のすぐ後に置く形です。',
-    headingInBody: '本文に見出しがあります。仕様では、H1 と最初の H2 の間に見出しを置かない形です。',
-    subheading: 'H3 以下の見出しです。仕様の形では、リンクの一覧は H2 の見出しの下に並べます。',
-    emptySectionTitle: 'H2 の見出しが空です。',
-    optionalCase: '仕様で「省いてよいリンク」の意味を持つのは「Optional」という見出しです（大文字・小文字を合わせると確実です）。',
-    nonListInSection: 'H2 のセクションの中に、リストではない行があります。仕様の形では、セクションには「- [名前](URL): 説明」の行を並べます。',
+    noH1: '1行目が「# サイト名」の大見出し（H1）になっていません。H1 は仕様で唯一の必須項目です。',
+    h1NotFirst: '大見出し（H1）の前に別の行があります。H1 はファイルの先頭に置きます。',
+    multiH1: '大見出し（H1）が2つ以上あります（最初の H1 は{ref}）。H1 は1つだけにします。',
+    emptyH1: '大見出し（H1）に名前がありません。',
+    noSummary: 'H1 の直後に短い紹介文（> で始まる行）がありません。必須ではありません。',
+    summaryPosition: '短い紹介文（> の行）が H1 の直後にありません。仕様では紹介文は H1 のすぐ後に置きます。',
+    headingInBody: '本文の行が、下の行（=== か ---）のせいで見出しとして読まれます。H1・H2 はサイト名とセクションにだけ使います。',
+    subheading: 'セクションの中に H3 以下の見出しがあります。H3 以下の見出しは、最初の中見出し（H2）より前の本文で使います。',
+    emptySectionTitle: '中見出し（H2）が空です。',
+    nonListInSection: 'セクションの中に、リストではない行があります。仕様では、中見出し（H2）の直後の短い説明の段落1つと、「- [名前](URL): 説明」の行だけを置きます。',
     continuation: '字下げの無い続きの行です。前のリスト項目の続きとして読まれます。',
     itemNoLink: 'リストの行が「[名前](URL)」で始まっていません。',
     emptyLinkText: 'リンクの名前が空です。',
@@ -651,10 +761,12 @@ export const MESSAGES = {
     urlSpace: 'URL に空白が入っています。%20 に置き換えるか、<URL> のように山括弧で囲んでください。',
     emptyUrl: 'URL が空です。',
     badUrl: 'URL として読めません（{detail}）。',
-    relativeUrl: '相対 URL です。仕様上は使えますが、https:// からの URL にすると確実です。',
+    relativeUrl: '相対 URL です（v2.1 の仕様で使えます）。「Base URL: https://…/」の行が無いので、llms.txt を開いた URL から解決されます。貼り付けて読まれると解決できません。',
     dupLink: '同じ URL が{ref}にもあります。',
-    noSections: 'H2 のセクションがありません。読ませたいページは H2 の下にリンクで並べます。',
+    noSections: '中見出し（H2）のセクションがありません。読ませたいページは H2 の下にリンクで並べます。',
     noLinks: 'このセクションにはリンクがありません。',
+    badBaseUrl: 'Base URL が https:// からの URL になっていません（{detail}）。',
+    multiBaseUrl: 'Base URL の行が2つ以上あります（最初は{ref}）。1つだけにします。',
   },
   en: {
     noUrl: 'No URL. This row is left out of the output.',
@@ -665,7 +777,7 @@ export const MESSAGES = {
     protocolRelative: 'This URL starts with //. Adding https: makes it unambiguous.',
     hostLike: 'Without https:// this is treated as a relative URL. Add https:// if you meant a domain.',
     dupUrl: 'The same URL is already in {ref}. Only the first one is included.',
-    relative: 'This is a relative URL. The spec allows it, but a full https:// URL tells AI systems which site the page is on.',
+    relative: 'This is a relative URL, which v2.1 of the spec allows. Adding a "Base URL: https://…/" line to the notes tells readers which site it belongs to even when the file is pasted.',
     encoded: 'Spaces, parentheses and similar characters in the URL were encoded (e.g. %20).',
     emptySection: 'No links would be output, so this section is left out.',
     noSectionTitle: 'The section heading is empty, so this section is left out.',
@@ -676,13 +788,12 @@ export const MESSAGES = {
     h1NotFirst: 'There is content before the H1. The H1 goes at the top of the file.',
     multiH1: 'There is more than one H1 (the first is on {ref}). Use exactly one.',
     emptyH1: 'The H1 has no name.',
-    noSummary: 'No blockquote summary (lines starting with >) right after the H1. It is optional.',
-    summaryPosition: 'The blockquote is not right after the H1. In the spec, the summary comes immediately after it.',
-    headingInBody: 'A heading appears in the body. In the spec, there are no headings between the H1 and the first H2.',
-    subheading: 'H3 or lower heading. In the spec, links are listed under H2 headings.',
+    noSummary: 'No short summary (lines starting with >) right after the H1. It is optional.',
+    summaryPosition: 'The summary (> lines) is not right after the H1. In the spec, it comes immediately after it.',
+    headingInBody: 'A body line is read as a heading because of the === or --- line under it. H1 and H2 are reserved for the title and sections.',
+    subheading: 'H3 or lower heading inside a section. Use H3+ subheadings only in the body before the first H2.',
     emptySectionTitle: 'The H2 heading is empty.',
-    optionalCase: 'The spec gives special meaning (links that can be skipped) to a section named exactly "Optional".',
-    nonListInSection: 'A line inside an H2 section is not a list item. In the spec, sections list "- [name](url): notes" lines.',
+    nonListInSection: 'A line inside a section is not a list item. In the spec, a section holds one short summary paragraph right after the H2 and then "- [name](url): notes" lines.',
     continuation: 'An unindented continuation line. It is read as part of the previous list item.',
     itemNoLink: 'This list item does not start with a "[name](url)" link.',
     emptyLinkText: 'The link name is empty.',
@@ -690,10 +801,12 @@ export const MESSAGES = {
     urlSpace: 'The URL contains a space. Replace it with %20 or wrap the URL in <angle brackets>.',
     emptyUrl: 'The URL is empty.',
     badUrl: 'Not a valid URL ({detail}).',
-    relativeUrl: 'This is a relative URL. The spec allows it, but a full https:// URL is safer.',
+    relativeUrl: 'Relative URL (allowed in v2.1). With no "Base URL:" line, it resolves against the URL the file was fetched from, and cannot be resolved when the file is pasted.',
     dupLink: 'The same URL also appears on {ref}.',
     noSections: 'There are no H2 sections. List the pages you want read as links under H2 headings.',
     noLinks: 'This section has no links.',
+    badBaseUrl: 'The Base URL is not a full https:// URL ({detail}).',
+    multiBaseUrl: 'There is more than one Base URL line (the first is on {ref}). Use one.',
   },
 };
 
