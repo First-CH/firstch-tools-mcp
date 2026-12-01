@@ -98,6 +98,7 @@ try {
     'cron_explain',
     'css_layout_generate',
     'csv_convert',
+    'csv_excel_fix',
     'date_calc',
     'diff_check',
     'dpi_calc',
@@ -154,6 +155,7 @@ try {
     'webp_convert', 'marp_render', 'testdata_generate', 'base64_encode', 'html_escape', 'json_to_yaml', 'yaml_to_json',
     'px_rem_convert', 'markdown_table', 'sql_format', 'qr_generate', 'robotstxt_generate', 'case_convert', 'csv_convert',
     'zenkaku_convert', 'html_to_markdown', 'htpasswd_generate', 'openapi_doc_generate', 'lines_process',
+    'csv_excel_fix',
   ]);
   for (const t of listRes.result.tools) {
     const a = t.annotations || {};
@@ -1036,6 +1038,17 @@ try {
   const qcErr = await request('tools/call', { name: 'quote_cover_memo', arguments: { date: '12/01' } }, 2023);
   assert.ok(qcErr.result?.isError || qcErr.error, `quote_cover_memo should reject a bad date: ${JSON.stringify(qcErr)}`);
 
+  // csv_excel_fix: BOM の無い UTF-8 を判定し、Shift_JIS では表せない字の置き換えが無ければ止め、あれば書き出す
+  const cx = await callTool('csv_excel_fix', { text: '氏名,メモ\n𠮷田,①😀\n' }, 2031);
+  assert.equal(cx.encoding, 'utf-8');
+  assert.equal(cx.excelGarbled, true);
+  assert.deepEqual(cx.sjis.chars.map((c) => c.text + ':' + c.level + ':' + c.places[0].cell), ['𠮷:ng:A2', '😀:ng:B2', '①:dep:B2']);
+  const cxErr = await request('tools/call', { name: 'csv_excel_fix', arguments: { text: '𠮷田\n', to: 'shift_jis' } }, 2032);
+  assert.ok(cxErr.result?.isError || cxErr.error, `csv_excel_fix should stop on unresolved characters: ${JSON.stringify(cxErr)}`);
+  const cxOk = await callTool('csv_excel_fix', { text: '氏名,メモ\n𠮷田,①😀\n', to: 'shift_jis', replace: { '𠮷': '吉', '😀': '' } }, 2033);
+  assert.equal(new TextDecoder('shift_jis').decode(Buffer.from(cxOk.output.base64, 'base64')), '氏名,メモ\r\n吉田,①\r\n');
+  assert.equal(cxOk.output.fileName, 'data_sjis.csv');
+
   // app_*: 偽の API へ POST し、応答の JSON をそのまま返す・API のエラーは isError になる
   const appMeta = await callTool('app_meta_check', { url: 'https://example.com/' }, 200);
   assert.deepEqual(appMeta, { url: 'https://example.com/', title: { value: 'Example', ok: true }, stored: false });
@@ -1134,7 +1147,7 @@ try {
   assert.deepEqual(withApps.prompts, ['prelaunch_site_check']);
   // プロンプトが1つも無いときは prompts の capability を出さない
   const dataOnly = await listWith({ FIRSTCH_TOOLSETS: 'data' });
-  assert.deepEqual(dataOnly.tools.sort(), ['csv_convert', 'json_to_yaml', 'testdata_generate', 'yaml_to_json']);
+  assert.deepEqual(dataOnly.tools.sort(), ['csv_convert', 'csv_excel_fix', 'json_to_yaml', 'testdata_generate', 'yaml_to_json']);
   assert.equal(dataOnly.capabilities.prompts, undefined);
   assert.equal(dataOnly.prompts, null, 'prompts/list should be unavailable without prompts');
   // 知らない名前だけなら絞り込まない

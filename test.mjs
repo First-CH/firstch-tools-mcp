@@ -5837,6 +5837,47 @@ console.log('all tests passed');
   console.log('ok make_rota');
 }
 
+// ==================== csv_excel_fix ====================
+{
+  const { csvExcelFixTool, analyzeCsv, convertCsv, detectEncoding, scanSjis, CsvMojibakeError } = await import('./csv-mojibake.mjs');
+  const enc = (s) => new TextEncoder().encode(s);
+  // 判定: BOM付き・BOMなし・Shift_JIS・英数字だけ
+  assert.equal(detectEncoding(new Uint8Array([0xef, 0xbb, 0xbf, 0x61])).encoding, 'utf-8-bom');
+  assert.equal(detectEncoding(enc('氏名')).encoding, 'utf-8');
+  assert.equal(detectEncoding(new Uint8Array([0x8e, 0x81, 0x96, 0xbc])).encoding, 'shift_jis');
+  assert.equal(detectEncoding(enc('a,b')).encoding, 'ascii');
+  // 行の区切りとセルの中の改行を分けて数え、セル番地は引用符の中の改行をまたいでも Excel の行で数える
+  const a = analyzeCsv(enc('a,b\r\n"x\ny",😀\r\n'));
+  assert.deepEqual([a.newline.crlf, a.newline.lf, a.newline.inCell, a.rows, a.cols], [2, 0, 1, 2, 2]);
+  assert.equal(a.sjis.chars[0].places[0].cell, 'B2');
+  // 表せない字が残れば止める・置き換えれば Shift_JIS で書ける・セルの中の改行は変えない
+  assert.throws(() => convertCsv(enc('😀'), { to: 'shift_jis' }), (e) => e instanceof CsvMojibakeError && e.code === 'UNRESOLVED');
+  assert.throws(() => convertCsv(enc('😀'), { to: 'shift_jis', replace: { '😀': '𠮷' } }), (e) => e.code === 'BAD_REPLACEMENT');
+  const out = convertCsv(enc('a,b\n"x\ny",😀\n'), { to: 'shift_jis', replace: { '😀': '' } });
+  assert.equal(new TextDecoder('shift_jis').decode(out.bytes), 'a,b\r\n"x\ny",\r\n');
+  // 〜 は Excel の字（～）と同じ2バイトへ・髙 は dep で既定ではそのまま
+  assert.deepEqual(scanSjis('〜髙').map((x) => x.level), ['alt', 'dep']);
+  assert.deepEqual([...convertCsv('〜髙', { to: 'shift_jis', newline: 'keep' }).bytes], [0x81, 0x60, 0xfb, 0xfc]);
+  assert.deepEqual([...convertCsv('髙', { to: 'shift_jis', replace: { '髙': '高' }, replaceDependent: true }).bytes], [0x8d, 0x82]);
+  // UTF-8 BOM で書くと BOM が1つだけ付く（元の BOM を二重にしない）
+  const bom = convertCsv(new Uint8Array([0xef, 0xbb, 0xbf, 0x61, 0x0a]), { to: 'utf-8-bom' }).bytes;
+  assert.deepEqual([...bom], [0xef, 0xbb, 0xbf, 0x61, 0x0d, 0x0a]);
+  const r = await csvExcelFixTool({ text: 'x\n', to: 'utf-8-bom', fileName: '名簿.csv' });
+  assert.equal(r.output.fileName, '名簿_utf8bom.csv');
+  await assert.rejects(() => csvExcelFixTool({}), (e) => e.code === 'NO_INPUT');
+
+  // サイト側の正本（site/csv-mojibake/lib.mjs）とコアがバイト一致するか（隣に FirstCHTools があるときだけ）
+  const { existsSync, readFileSync } = await import('node:fs');
+  const { join, dirname } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const here = dirname(fileURLToPath(import.meta.url));
+  const site = [process.env.FIRSTCH_TOOLS_REPO, join(here, '..', 'FirstCHTools'), join(here, '..', 'firstchtools')]
+    .filter(Boolean).map((p) => join(p, 'site', 'csv-mojibake', 'lib.mjs')).find((p) => existsSync(p));
+  const core = (src) => src.slice(src.indexOf('// ===== ここからコア'), src.indexOf('// ===== ここまでコア'));
+  if (site) assert.equal(core(readFileSync(join(here, 'csv-mojibake.mjs'), 'utf8')), core(readFileSync(site, 'utf8')), 'csv-mojibake のコアが site と一致しない');
+  console.log('  ok - csv_excel_fix' + (site ? '（site のコアと一致）' : ''));
+}
+
 // ==================== quote_cover_memo ====================
 {
   const { quoteCoverMemoTool, SoufuMemoError, splitItems } = await import('./quote-cover-memo.mjs');

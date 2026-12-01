@@ -60,6 +60,7 @@ import { hiddenInstructionTool } from './hidden-instruction.mjs';
 import { shiftNoticeTool } from './shift-notice.mjs';
 import { makeRotaTool } from './make-rota.mjs';
 import { quoteCoverMemoTool } from './quote-cover-memo.mjs';
+import { csvExcelFixTool } from './csv-mojibake.mjs';
 import { replyCheckTool } from './reply-check.mjs';
 import { llmsTxtTool } from './llms-txt.mjs';
 
@@ -2435,6 +2436,40 @@ registerTool(
   async (opts) => {
     await logUsage('quote_cover_memo');
     return asText(quoteCoverMemoTool(opts));
+  },
+);
+
+registerTool(
+  'csv_excel_fix',
+  {
+    title: 'ExcelでCSVが文字化けしないように保存し直す（文字コード判定＋Shift_JISで表せない字の一覧）',
+    description:
+      'CSV の文字コード（UTF-8／UTF-8 BOM付き／Shift_JIS(CP932)／UTF-16）と改行を判定し、Excel で化けずに開ける形（UTF-8 BOM付き、または Shift_JIS）で書き出す（tools.first-ch.com/csv-mojibake/ と同一ロジック）。' +
+      'base64・path（絶対パス）・text のどれかを渡す。encoding は判定結果、excelGarbled は BOM の無い UTF-8（日本語版 Excel がダブルクリックで Shift_JIS として読み化ける）か、newline は行の区切りの改行（crlf・lf・cr・mixed）とセルの中の改行の数（inCell）、rows・cols は Excel の行と列の数。' +
+      'sjis.chars は Shift_JIS にしたときに困る字ごとの一覧で、level は ng（表せない: 絵文字・𠮷・é など）・dep（Windows の拡張〔NEC特殊文字・IBM拡張〕にだけある: 髙・﨑・①・㈱。Excel では読めるが JIS X 0208 だけのシステムでは化ける）・alt（同じ字の別の符号: 〜→～ など。Excel の字にそろえて保存）、places は Excel のセル番地（例: B3）、candidates は置き換え候補（先頭がおすすめ・"" は消す）。' +
+      'to を渡すと書き出す（utf-8-bom か shift_jis）。shift_jis では ng の字すべてに replace（{ "𠮷": "吉", "😀": "" }）が無ければ UNRESOLVED で止める（黙って ? にしない）。dep の字は replaceDependent=true のときだけ replace で置き換える。newline は crlf（既定・Excel と同じ）・lf・keep で、変えるのは行の区切りだけ（セルの中の改行は変えない）。' +
+      '出力は output.base64（outputPath を渡せばそこへ書き、既存のファイルは overwrite=true のときだけ上書き）。セルの編集・集計・0落ちや日付の復元・全角半角の統一はしない。完全ローカル処理・ネットワーク送信なし。',
+    inputSchema: {
+      base64: z.string().optional().describe('CSV ファイルの中身（base64・data URI 可・20MBまで）'),
+      path: z.string().optional().describe('base64 の代わりに、CSV ファイルの絶対パス'),
+      text: z.string().optional().describe('base64 の代わりに、CSV の文字列（UTF-8 として扱う）'),
+      fileName: z.string().max(200).optional().describe('base64・text のときの元のファイル名（出力のファイル名に使う。既定 data.csv）'),
+      encoding: z.enum(['auto', 'utf-8', 'utf-8-bom', 'shift_jis', 'utf-16le', 'utf-16be']).optional().describe("入力の文字コード（既定 'auto'）"),
+      delimiter: z.enum(['auto', ',', '\t', ';']).optional().describe("区切り（既定 'auto'＝1行目で一番多い , タブ ;）"),
+      to: z.enum(['utf-8-bom', 'shift_jis']).optional().describe('書き出す形。省くと判定だけ返す'),
+      newline: z.enum(['crlf', 'lf', 'keep']).optional().describe("行の区切りの改行（既定 'crlf'）"),
+      replace: z.record(z.string(), z.string()).optional().describe('置き換え（字→置き換え。"" は消す）。to=shift_jis では ng の字すべてに必要'),
+      replaceDependent: z.boolean().optional().describe('true で dep（機種依存）の字も replace に従って置き換える'),
+      outputPath: z.string().optional().describe('書き出したファイルを保存する絶対パス（省くと output.base64 で返す）'),
+      overwrite: OVERWRITE_PARAM,
+      maxPlaces: z.number().int().min(1).max(200).optional().describe('字ごとに返すセル番地の上限（既定 20）'),
+      preview: z.boolean().optional().describe('false で先頭5行の preview を返さない'),
+      lang: z.enum(['ja', 'en']).optional().describe("note の言語（既定 'ja'）"),
+    },
+  },
+  async (opts) => {
+    await logUsage('csv_excel_fix');
+    return asText(await csvExcelFixTool(opts));
   },
 );
 
