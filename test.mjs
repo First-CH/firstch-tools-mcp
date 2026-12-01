@@ -5862,6 +5862,10 @@ console.log('all tests passed');
   assert.match(quoteCoverMemoTool({}).files.mail, /^quote-notes-\d{4}-\d{2}-\d{2}-mail\.txt$/, '既定の作成日は今日');
   assert.deepEqual(splitItems('1. a\n12.5万円'), ['a', '12.5万円']);
   assert.throws(() => quoteCoverMemoTool({ date: '2026/12/01' }), (e) => e instanceof SoufuMemoError && e.code === 'BAD_DATE');
+  assert.throws(() => quoteCoverMemoTool({ date: '2026-13-45' }), (e) => e.code === 'BAD_DATE', '存在しない日付');
+  assert.deepEqual(splitItems('-5%（値引きの上限）\n- ロゴ'), ['-5%（値引きの上限）', 'ロゴ'], '後ろが数字の - は印として外さない');
+  const pend = quoteCoverMemoTool({ subject: 'x', premises: 'a', excluded: 'b', pending: '月額の保守料金\n担当者は未定\n12月10日に決定', formats: ['mail'] });
+  assert.deepEqual(pend.notes.find((n) => n.code === 'pending').items, [1, 2], '「月」1字・「未定」は時期とみなさない');
   assert.throws(() => quoteCoverMemoTool({ formats: ['pdf'] }), (e) => e.code === 'BAD_FORMAT');
   assert.throws(() => quoteCoverMemoTool({ premises: Array.from({ length: 51 }, (_, i) => 'p' + i) }), (e) => e.code === 'TOO_MANY');
 

@@ -18,9 +18,10 @@ export class SoufuMemoError extends Error {
 }
 
 // 行頭の箇条書きの印（・ - * • ● ■ 1. 1) (1) ① など）
-const BULLET = /^(?:[・･\-−–—*＊•●○◦▪■□◆◇▶►→✓✔]|(?:\d{1,2}|[０-９]{1,2})[.)．）、](?![0-9０-９])|[（(](?:\d{1,2}|[０-９]{1,2})[)）]|[①-⑳])[ \t　]*/;
-// 未確定事項に「いつ決まるか」が書いてあるとみなす言い方
-const WHEN = /[0-9０-９]|[一二三四五六七八九十]+[日月週]|月|週|まで|以降|の後|あと|次回|決まり次第|頃|ごろ|上旬|中旬|下旬|月末|年内|年度内|今期|来期|未定|\b(?:by|until|after|before|when|once|next|week|weeks|month|months|day|days|tbd|tbc|q[1-4]|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\b/i;
+// 「-」「−」「→」などは後ろが数字なら負の値・記号つきの項目として残す（-5% を 5% にしない）
+const BULLET = /^(?:[・･*＊•●○◦▪■□◆◇▶►✓✔]|[\-−–—→](?![0-9０-９.．,，%％])|(?:\d{1,2}|[０-９]{1,2})[.)．）、](?![0-9０-９])|[（(](?:\d{1,2}|[０-９]{1,2})[)）]|[①-⑳])[ \t　]*/;
+// 未確定事項に「いつ決まるか」が書いてあるとみなす言い方（「月」「週」1字・数字1つ・「未定」だけでは当てない）
+const WHEN = /[0-9０-９]{4}\s*[\-./／．－]\s*[0-9０-９]{1,2}|[0-9０-９]{1,2}\s*[/／]\s*[0-9０-９]{1,2}|[0-9０-９]+\s*(?:年|月|日|週|か月|ヶ月|カ月|ヵ月|箇月|営業日|時)|[一二三四五六七八九十]+(?:か月|ヶ月|カ月|週間|[日月週])|まで|以降|の後|後に|次回|決まり次第|頃|ごろ|上旬|中旬|下旬|月末|月初|年内|年度内|年明け|週明け|今期|来期|今月|来月|翌月|再来月|今週|来週|翌週|再来週|今年|来年|\b(?:until|after|before|when|once|tbd|tbc|q[1-4])\b|\b(?:next|this|end of(?: the)?|by(?: the)?)\s+(?:week|month|quarter|year)\b|\bby\s+(?:\d|end|mid|early|late|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|\b\d+\s*(?:business\s+)?(?:days?|weeks?|months?)\b|\b(?:january|february|march|april|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\b|\bmay\s+\d|\b\d{1,2}\s+may\b/i;
 
 // 1行1件で読む（空の行は飛ばす）。行頭の箇条書きの印は外す
 export function splitItems(text) {
@@ -32,6 +33,15 @@ export function splitItems(text) {
     if (line) out.push(line);
   }
   return out;
+}
+
+// 形（YYYY-MM-DD）に加えて、暦に実在する日か（2026-13-45・2026-02-30 を通さない）
+function isRealDate(d) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d);
+  if (!m) return false;
+  const y = +m[1], mo = +m[2], day = +m[3];
+  const t = new Date(Date.UTC(y, mo - 1, day));
+  return t.getUTCFullYear() === y && t.getUTCMonth() === mo - 1 && t.getUTCDate() === day;
 }
 
 function oneLine(v) {
@@ -55,7 +65,7 @@ export function normalize(input) {
     m.lists[k] = items;
   }
   const d = oneLine(src.date);
-  if (d && !/^\d{4}-\d{2}-\d{2}$/.test(d)) throw new SoufuMemoError('BAD_DATE', 'date は YYYY-MM-DD で渡してください');
+  if (d && !isRealDate(d)) throw new SoufuMemoError('BAD_DATE', 'date は実在する日付を YYYY-MM-DD で渡してください');
   m.date = d;
   return m;
 }
