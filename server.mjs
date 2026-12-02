@@ -61,6 +61,7 @@ import { shiftNoticeTool } from './shift-notice.mjs';
 import { makeRotaTool } from './make-rota.mjs';
 import { quoteCoverMemoTool } from './quote-cover-memo.mjs';
 import { csvExcelFixTool } from './csv-mojibake.mjs';
+import { adWordingTool } from './ad-wording-check.mjs';
 import { replyCheckTool } from './reply-check.mjs';
 import { llmsTxtTool } from './llms-txt.mjs';
 
@@ -2470,6 +2471,29 @@ registerTool(
   async (opts) => {
     await logUsage('csv_excel_fix');
     return asText(await csvExcelFixTool(opts));
+  },
+);
+
+registerTool(
+  'ad_wording_check',
+  {
+    title: '広告文の要確認表現チェック（薬機法・景品表示法で確認が要りやすい言い回しと出典）',
+    description:
+      'LINE広告・Yahoo!広告の広告文やLPの見出しなど和文の広告文（text）と商品の種類（category）を受け取り、薬機法の医薬品等適正広告基準と景品表示法・健康増進法で確認が要りやすい言い回し（24種・手元の辞書と正規表現）を探す（tools.first-ch.com/kokoku-hyogen-check/ と同一ロジック）。' +
+      'category は food（健康食品・サプリ・既定）・cosme（化粧品）・drug（医薬品・医薬部外品）・device（医療機器）・other（その他の商品・サービス）で、当てる規則と出典が変わる（other では薬機法の規則を当てない）。' +
+      'hits は1か所ずつ、行（line）・桁（col）・元の文の位置（start・end）・該当の語（text）・規則（rule: hosho 保証・anzen 安全の言い切り・saijo 最上級・no1・percent 高評価の割合・suisen 医師等の推奨・ninsho 行政の認可や特許・sokko 速さ・kyoryoku 強さ・shippei 病気の名前・chiryo 治る・予防・yase 痩身・biyo 美容・taiken 打消し表示・beforeafter 使用前後・nijuu 比べる元の価格・waribiki 割引率・gentei 期限や数量の限定・muryo 初回価格・saiyasu 最安値・hatsu 初・唯一・hikaku 比較・fuan 不安をあおる・kiku 食品の効き目）・区分（law: yakki 薬機法 / kenko 健康増進法・景表法 / keihyo 景品表示法）・理由（reason・1行）・出典（source: document 資料名・section 該当箇所・url。厚生労働省・消費者庁の公開資料と e-Gov の条文）。' +
+      '全角・半角の英数字や％・㎏は同じものとして当て、重なった当たりは1つにまとめる。memo は社内へそのまま回せる確認メモ。' +
+      '返すのは「要確認」の印で、違反かどうか・適法かどうかは判定しない（表示全体・根拠資料・商品の承認や届出の内容で判断されるため）。辞書に無い言い回し・画像の中の文字・ステマ表示・定期購入の表示は調べない。広告文の生成・出稿・成果分析はしない。完全ローカル処理・ネットワーク送信なし。',
+    inputSchema: {
+      text: z.string().max(50000).describe('調べる広告文（和文のプレーンテキスト・5万字まで）。改行ごとに行番号を数える'),
+      category: z.enum(['food', 'cosme', 'drug', 'device', 'other']).optional().describe("商品の種類（既定 'food'）"),
+      memo: z.boolean().optional().describe('false で確認メモ（memo）を返さない'),
+      lang: z.enum(['ja', 'en']).optional().describe("reason・memo・資料名の言語（既定 'ja'。該当箇所の表記は資料どおりの和文）"),
+    },
+  },
+  async (opts) => {
+    await logUsage('ad_wording_check');
+    return asText(adWordingTool(opts));
   },
 );
 

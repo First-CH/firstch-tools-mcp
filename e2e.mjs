@@ -86,6 +86,7 @@ try {
   const listRes = await request('tools/list', {}, 2);
   const names = (listRes.result?.tools || []).map((t) => t.name).sort();
   const expected = [
+    'ad_wording_check',
     'ai_vs_search',
     'aspect_ratio_calc',
     'base64_encode',
@@ -1037,6 +1038,16 @@ try {
   assert.equal(qcEn.ringi, undefined);
   const qcErr = await request('tools/call', { name: 'quote_cover_memo', arguments: { date: '12/01' } }, 2023);
   assert.ok(qcErr.result?.isError || qcErr.error, `quote_cover_memo should reject a bad date: ${JSON.stringify(qcErr)}`);
+
+  // ad_wording_check: 商品の種類で当てる規則と出典が変わり、位置は元の文（全角）のまま返す
+  const aw = await callTool('ad_wording_check', { text: '飲むだけで３ｋｇ減！満足度ＮＯ．１\n糖尿病の方にも', category: 'food', memo: false }, 2041);
+  assert.deepEqual(aw.hits.map((h) => [h.rule, h.text, h.line]), [['yase', '飲むだけで', 1], ['yase', '３ｋｇ減', 1], ['no1', 'ＮＯ．１', 1], ['shippei', '糖尿病', 2]]);
+  assert.equal(aw.hits[3].source.url.startsWith('https://www.caa.go.jp/'), true);
+  const awOther = await callTool('ad_wording_check', { text: '糖尿病の方にも。No.1', category: 'other' }, 2042);
+  assert.deepEqual(awOther.hits.map((h) => h.rule), ['no1']);
+  assert.match(awOther.memo, /違反かどうかは判定していません/);
+  const awErr = await request('tools/call', { name: 'ad_wording_check', arguments: { text: 'x', category: 'car' } }, 2043);
+  assert.ok(awErr.result?.isError || awErr.error, `ad_wording_check should reject an unknown category: ${JSON.stringify(awErr)}`);
 
   // csv_excel_fix: BOM の無い UTF-8 を判定し、Shift_JIS では表せない字の置き換えが無ければ止め、あれば書き出す
   const cx = await callTool('csv_excel_fix', { text: '氏名,メモ\n𠮷田,①😀\n' }, 2031);

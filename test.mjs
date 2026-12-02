@@ -5929,3 +5929,32 @@ console.log('all tests passed');
   }
   console.log('ok quote_cover_memo');
 }
+
+// ==================== ad_wording_check ====================
+{
+  const { adWordingTool, check, AdWordingError, RULES } = await import('./ad-wording-check.mjs');
+  assert.equal(RULES.length, 24);
+  const r = adWordingTool({ text: '医師も推奨。副作用の心配なし\n通常価格5,980円→今だけ980円', category: 'food', lang: 'en' });
+  assert.deepEqual(r.hits.map((h) => h.rule), ['suisen', 'anzen', 'nijuu', 'gentei']);
+  assert.equal(r.hits[0].lawLabel, 'Health Promotion Act / Premiums Act');
+  assert.match(r.memo, /not findings of a violation/);
+  assert.deepEqual(check('第11位 がんばろう 30日間続けて', { category: 'food' }).hits, []);
+  assert.deepEqual(check('シミが消える', { category: 'drug' }).hits.map((h) => h.source.section), ['第4の3(1) 承認を受けた効能効果等の範囲']);
+  assert.throws(() => adWordingTool({}), (e) => e instanceof AdWordingError && e.code === 'NO_INPUT');
+  assert.throws(() => adWordingTool({ text: 'a', category: 'x' }), (e) => e.code === 'BAD_CATEGORY');
+
+  // サイト側の正本（site/kokoku-hyogen-check/lib.mjs）とコアがバイト一致するか（隣に FirstCHTools があるときだけ）
+  const { existsSync, readFileSync } = await import('node:fs');
+  const { join, dirname } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const here = dirname(fileURLToPath(import.meta.url));
+  const site = [process.env.FIRSTCH_TOOLS_REPO, join(here, '..', 'FirstCHTools'), join(here, '..', 'firstchtools')]
+    .filter(Boolean).map((p) => join(p, 'site', 'kokoku-hyogen-check', 'lib.mjs')).find((p) => existsSync(p));
+  const core = (src) => src.slice(src.indexOf('// ==================== ここからコア'), src.indexOf('// ==================== ここまでコア'));
+  if (!site) console.log('  skip - ad-wording-check.mjs と site/kokoku-hyogen-check/lib.mjs の突合（FirstCHTools が見つからない）');
+  else {
+    assert.equal(core(readFileSync(join(here, 'ad-wording-check.mjs'), 'utf8')), core(readFileSync(site, 'utf8')), 'ad-wording-check.mjs のコアが site/kokoku-hyogen-check/lib.mjs と違う');
+    console.log('  ok - ad-wording-check.mjs のコアは site/kokoku-hyogen-check/lib.mjs と同一');
+  }
+  console.log('ok ad_wording_check');
+}
