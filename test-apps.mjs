@@ -106,6 +106,12 @@ const jsonRes = (obj, status = 200, headers = {}) =>
   assert.ok(!parse('app_furui_js', { lang: 'ja' }).success, 'url は必須');
   assert.ok(!parse('app_furui_js', { url: 'https://example.com/' + 'a'.repeat(2048) }).success, 'URL は2,048字まで');
   assert.ok(!parse('app_furui_js', { url: 'https://example.com/', lang: 'fr' }).success, 'lang は ja / en だけ');
+  assert.ok(parse('app_zangyo_yukyu_ichi', { url: 'https://example.com/recruit/', lang: 'ja' }).success);
+  assert.ok(parse('app_zangyo_yukyu_ichi', { text: '月給280,000円（固定残業代45,000円を含む）', lang: 'en' }).success);
+  assert.ok(!parse('app_zangyo_yukyu_ichi', { text: 'あ'.repeat(8001) }).success, '本文は8,000字まで');
+  assert.ok(!parse('app_zangyo_yukyu_ichi', { url: 'https://example.com/' + 'a'.repeat(2048) }).success, 'URL は2,048字まで');
+  assert.ok(!parse('app_zangyo_yukyu_ichi', { text: '' }).success, '空の本文は通さない');
+  assert.ok(!parse('app_zangyo_yukyu_ichi', { text: '固定残業代', lang: 'fr' }).success, 'lang は ja / en だけ');
   assert.ok(parse('app_hp_sumaho_check', { url: 'https://example.com/', lang: 'ja' }).success);
   assert.ok(!parse('app_hp_sumaho_check', { lang: 'ja' }).success, 'url は必須');
   assert.ok(!parse('app_hp_sumaho_check', { url: 'https://example.com/' + 'a'.repeat(2048) }).success, 'URL は2,048字まで');
@@ -219,6 +225,7 @@ const jsonRes = (obj, status = 200, headers = {}) =>
     ['app_hp_seisakuhi_url', { url: 'https://example.com/' }, '/hp-seisakuhi-url/api/parts'],
     ['app_sankou_url', { url: 'https://example.com/' }, '/sankou-url/api/cite'],
     ['app_furui_js', { url: 'https://example.com/' }, '/furui-js/api/check'],
+    ['app_zangyo_yukyu_ichi', { text: '月給280,000円（固定残業代45,000円を含む）' }, '/zangyo-yukyu-ichi/api/check'],
     ['app_myip', {}, '/myip/api/info'],
   ];
   for (const [name, args, path] of cases) {
