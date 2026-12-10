@@ -45,8 +45,11 @@ const child = spawn(process.execPath, [join(here, 'server.mjs')], {
 
 const pending = new Map();
 let buf = '';
+// 1回の応答が大きいと、多バイト文字が data の区切りで割れる。chunk ごとに toString すると化けるので、
+// ストリームの側で UTF-8 として続けて読む（gomi_dates の .ics で起きた）
+child.stdout.setEncoding('utf8');
 child.stdout.on('data', (chunk) => {
-  buf += chunk.toString('utf8');
+  buf += chunk;
   let idx;
   while ((idx = buf.indexOf('\n')) !== -1) {
     const line = buf.slice(0, idx);
@@ -107,6 +110,7 @@ try {
     'encoding_convert',
     'faq_jsonld_generate',
     'fit_to_box',
+    'gomi_dates',
     'hash_generate',
     'html_escape',
     'html_to_markdown',
@@ -1038,6 +1042,16 @@ try {
   assert.equal(qcEn.ringi, undefined);
   const qcErr = await request('tools/call', { name: 'quote_cover_memo', arguments: { date: '12/01' } }, 2023);
   assert.ok(qcErr.result?.isError || qcErr.error, `quote_cover_memo should reject a bad date: ${JSON.stringify(qcErr)}`);
+
+  // gomi_dates: 見本の決まり＋休み 1/1〜1/3・確認 2027-03 で、1/1 の燃と紙が消え、1/15 は3種類、4月から未確認
+  const gd = await callTool('gomi_dates', { skip: [{ from: '2027-01-01', to: '2027-01-03' }], confirmed_until: '2027-03', ics: true }, 2051);
+  assert.deepEqual(gd.byKind.r.dates.filter((d) => d.date.startsWith('2027-01')).map((d) => d.date), ['2027-01-13', '2027-01-27'], `gomi_dates: ${JSON.stringify(gd).slice(0, 400)}`);
+  assert.deepEqual(gd.removedBySkip, [{ date: '2027-01-01', removed: ['b', 'k'] }]);
+  assert.equal(gd.months.find((m) => m.month === '2027-04').unconfirmed, true);
+  assert.equal(gd.icsEvents, 128);
+  assert.ok(!/RRULE/.test(gd.ics));
+  const gdErr = await request('tools/call', { name: 'gomi_dates', arguments: { rules: [{ kind: 'b', days: [7] }] } }, 2052);
+  assert.ok(gdErr.result?.isError || gdErr.error, `gomi_dates should reject weekday 7: ${JSON.stringify(gdErr)}`);
 
   // ad_wording_check: 商品の種類で当てる規則と出典が変わり、位置は元の文（全角）のまま返す
   const aw = await callTool('ad_wording_check', { text: '飲むだけで３ｋｇ減！満足度ＮＯ．１\n糖尿病の方にも', category: 'food', memo: false }, 2041);

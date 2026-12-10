@@ -54,6 +54,7 @@ import { comfyPngLeakTool } from './comfy-png-leak.mjs';
 import { aiVsSearchTool } from './ai-vs-search.mjs';
 import { emailReadAloudTool } from './email-read-aloud.mjs';
 import { renkyuPairTool } from './renkyu-pair.mjs';
+import { gomiDatesTool } from './gomi-calendar.mjs';
 import { kuronuriTailTool } from './kuronuri-tail.mjs';
 import { romajiNameTool } from './romaji-name.mjs';
 import { hiddenInstructionTool } from './hidden-instruction.mjs';
@@ -2494,6 +2495,41 @@ registerTool(
   async (opts) => {
     await logUsage('ad_wording_check');
     return asText(adWordingTool(opts));
+  },
+);
+
+const gomiRule = z.object({
+  kind: z.enum(['b', 'r', 'n', 'p', 'c', 'k', 's', 'o']).describe('種類: b=燃やすごみ r=資源 n=燃やさないごみ p=プラスチック c=缶・びん・ペットボトル k=古紙 s=粗大ごみ o=その他'),
+  mode: z.enum(['weekly', 'nth', 'biweekly']).optional().describe("weekly=毎週（既定）・nth=第n週（nth に 1〜5）・biweekly=2週ごと（start に起点日）"),
+  days: z.array(z.number().int().min(0).max(6)).describe('曜日（0=日〜6=土・いくつでも）'),
+  nth: z.array(z.number().int().min(1).max(5)).optional().describe('mode=nth の週（1〜5。第2・第4なら [2, 4]。第n＝その月の 7(n-1)+1〜7n 日）'),
+  start: z.string().optional().describe('mode=biweekly の起点日 YYYY-MM-DD（市の表にある収集日の1つ。起点の週＝日曜始まりから1週おき）'),
+});
+
+registerTool(
+  'gomi_dates',
+  {
+    title: 'ゴミの日カレンダーの日付（隔週・第n週・休み・臨時収集・未確認の月）',
+    description:
+      '種類ごとの収集の決まり（rules: 毎週・第n週・2週ごと）と、年（year）・始まりの月（start_month: 1=1〜12月、4=4月〜翌3月の年度）・市の表で確かめた最後の月（confirmed_until: YYYY-MM）・休みの期間（skip）・臨時収集（extra）から、12か月の種類ごとの収集日を返す（tools.first-ch.com/gomi-calendar/ と同一ロジック）。' +
+      'byKind は種類ごとに name・letter（頭文字）・shape（印の枠の形）・rules（決まりの文）・dates（date・unconfirmed=確かめた最後の月より後か・extra=臨時収集か）。休みの期間の日は決まりの日を消し（removedBySkip に消した種類）、臨時収集は休みの中でも残す。' +
+      'overflow は1日に4種類以上が重なる日（A4 の1枚では1日の枠に3つまで）。months は月ごとの未確認の印。holidays は期間内の祝日（内閣府の2026・2027年の表・日付に下線を引くだけで収集は変えない）と、表の無い年（missingYears）。' +
+      'url は条件を # 以降に入れたページ（開くと A4 縦1枚の12か月を印刷できる）。ics: true で .ics（RFC 5545・RRULE を使わず収集のある日を1日1件の終日の予定・未確認の月は件名と説明に書く）も返す。' +
+      'rules を省くと見本（燃=毎週火金・資=第2第4水・不=第3金・紙=2週ごと金 起点2027-01-01）。自治体の収集の表のデータ・通知・分別の検索は持たない。完全ローカル処理・ネットワーク送信なし。',
+    inputSchema: {
+      rules: z.array(gomiRule).max(12).optional().describe('種類ごとの決まり（12件まで）'),
+      year: z.number().int().min(2020).max(2040).optional().describe('年（既定 2027。start_month=4 なら年度の始まりの年）'),
+      start_month: z.union([z.literal(1), z.literal(4)]).optional().describe('1=1月始まり（既定）・4=4月始まり（年度）'),
+      confirmed_until: z.string().optional().describe('市の表で確かめた最後の月 YYYY-MM（より後の月は unconfirmed。省くと全部の月が未確認）'),
+      skip: z.array(z.object({ from: z.string(), to: z.string().optional() })).max(30).optional().describe('休みの期間（YYYY-MM-DD。to を省くと1日）'),
+      extra: z.array(z.object({ date: z.string(), kind: z.enum(['b', 'r', 'n', 'p', 'c', 'k', 's', 'o']) })).max(60).optional().describe('臨時収集の日と種類'),
+      ics: z.boolean().optional().describe('true で .ics の本文（ics）も返す'),
+      lang: z.enum(['ja', 'en']).optional().describe("name・rules・title・ics・url の言語（既定 'ja'）"),
+    },
+  },
+  async (opts) => {
+    await logUsage('gomi_dates');
+    return asText(gomiDatesTool(opts));
   },
 );
 

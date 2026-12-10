@@ -5930,6 +5930,53 @@ console.log('all tests passed');
   console.log('ok quote_cover_memo');
 }
 
+// ==================== gomi_dates ====================
+{
+  const { gomiDatesTool, GomiError, buildCalendar, DEFAULTS, toHash, fromHash, toIcs, HOLIDAYS } = await import('./gomi-calendar.mjs');
+  const s = gomiDatesTool({ year: 2027, confirmed_until: '2027-03', skip: [{ from: '2027-01-01', to: '2027-01-03' }] });
+  const jan = (k) => s.byKind[k].dates.filter((d) => d.date.startsWith('2027-01')).map((d) => +d.date.slice(8));
+  assert.deepEqual(jan('r'), [13, 27]);
+  assert.deepEqual(jan('k'), [15, 29]);
+  assert.deepEqual(jan('n'), [15]);
+  assert.deepEqual(s.removedBySkip, [{ date: '2027-01-01', removed: ['b', 'k'] }]);
+  assert.deepEqual(s.counts, { days: 128, marks: 166, removed: 2, skipDays: 3 });
+  assert.equal(s.byKind.b.shape, 'circle');
+  assert.equal(s.byKind.n.letter, '不');
+  assert.deepEqual(s.months.filter((m) => m.unconfirmed).length, 9);
+  assert.equal(s.url, 'https://tools.first-ch.com/gomi-calendar/#y=2027&s=1&c=2027-03&r=b.w.25,r.n24.3,n.n3.5,k.e20270101.5&x=20270101-20270103');
+  assert.equal(s.holidays.underlined.length, 17);
+  // 年度・英語・.ics
+  const fy = gomiDatesTool({ year: 2026, start_month: 4, lang: 'en', ics: true });
+  assert.equal(fy.first, '2026-04-01');
+  assert.equal(fy.last, '2027-03-31');
+  assert.equal(fy.title, 'FY2026 (Apr 2026 – Mar 2027)');
+  assert.ok(fy.url.startsWith('https://tools.first-ch.com/en/gomi-calendar/#'));
+  assert.ok(fy.ics.startsWith('BEGIN:VCALENDAR\r\n') && !/RRULE/.test(fy.ics));
+  for (const l of fy.ics.split('\r\n')) assert.ok(Buffer.byteLength(l) <= 75);
+  assert.deepEqual(gomiDatesTool({ year: 2027, start_month: 4 }).holidays.missingYears, [2028]);
+  // 臨時収集・4種類の重なり
+  const ex = gomiDatesTool({ skip: [{ from: '2027-01-01', to: '2027-01-03' }], extra: [{ date: '2027-01-02', kind: 'b' }, { date: '2027-01-15', kind: 's' }] });
+  assert.deepEqual(ex.byKind.b.dates.find((d) => d.date === '2027-01-02'), { date: '2027-01-02', unconfirmed: true, extra: true });
+  assert.deepEqual(ex.overflow, ['2027-01-15']);
+  // URL の往復はサイトと同じ形
+  const o = buildCalendar(DEFAULTS).input;
+  assert.deepEqual(fromHash(toHash(o)), o);
+  assert.equal(toIcs(buildCalendar(DEFAULTS)).events, 128);
+  assert.equal(HOLIDAYS.length, 35);
+  // 入力の誤り
+  assert.throws(() => gomiDatesTool({ rules: [{ kind: 'b', days: [7] }] }), (e) => e instanceof GomiError && e.code === 'BAD_DAYS');
+  assert.throws(() => gomiDatesTool({ start_month: 2 }), (e) => e.code === 'BAD_START_MONTH');
+  assert.throws(() => gomiDatesTool({ rules: [{ kind: 'k', mode: 'biweekly', days: [5] }] }), (e) => e.code === 'BAD_START');
+  // サイト側の core.js が隣にあれば、コアがバイト一致することを確かめる（CI では飛ばす）
+  const { existsSync, readFileSync } = await import('node:fs');
+  const siteCore = new URL('../FirstCHTools/site/gomi-calendar/core.js', import.meta.url);
+  if (existsSync(siteCore)) {
+    const cut = (t) => t.slice(t.indexOf('// ==================== ここからコア'), t.indexOf('// ==================== ここまでコア'));
+    assert.equal(cut(readFileSync(new URL('./gomi-calendar.mjs', import.meta.url), 'utf8')), cut(readFileSync(siteCore, 'utf8')), 'gomi-calendar.mjs のコアがサイトの core.js と違う');
+  }
+  console.log('gomi_dates ok');
+}
+
 // ==================== ad_wording_check ====================
 {
   const { adWordingTool, check, AdWordingError, RULES } = await import('./ad-wording-check.mjs');
