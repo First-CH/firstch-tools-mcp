@@ -261,6 +261,13 @@ function fold(line) {
   return out.join('\r\n ');
 }
 
+// 32ビットの FNV-1a（UTF-8 のバイト）を16進8桁に
+function fnv1a(s) {
+  let h = 0x811c9dc5;
+  for (const b of new TextEncoder().encode(s)) h = Math.imul(h ^ b, 0x01000193) >>> 0;
+  return h.toString(16).padStart(8, '0');
+}
+
 /**
  * .ics（RFC 5545）。繰り返し（RRULE）は使わず、収集のある日を1日1件の終日の予定で並べる。
  * 未確認の月の予定は説明に「市の表で未確認」と書く。stamp は DTSTAMP（YYYYMMDDTHHMMSSZ）
@@ -272,6 +279,8 @@ export function toIcs(cal, { lang = 'ja', stamp = '20260101T000000Z', name } = {
   const cu = o.confirmedUntil ? o.confirmedUntil.split('-').map(Number) : null;
   const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//First CH//gomi-calendar//JA', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',
     `X-WR-CALNAME:${icsEsc(calName)}`];
+  // 1枚の印は名前と決まりから作る（休み・臨時・確かめた月を直しても変わらない）
+  const sheet = fnv1a(`${calName}|${o.startMonth}|${toHash({ ...o, skip: [], extra: [], confirmedUntil: '' })}`);
   const ruleOf = (k) => o.rules.filter((r) => r.kind === k).map((r) => ruleText(r, lang)).join(en ? '; ' : '・');
   let count = 0;
   for (const n of [...cal.days.keys()].sort((a, b) => a - b)) {
@@ -287,8 +296,8 @@ export function toIcs(cal, { lang = 'ja', stamp = '20260101T000000Z', name } = {
     });
     if (unconf) desc.push(en ? (cu ? `Not yet checked against the city table (checked up to ${cu[0]}-${String(cu[1]).padStart(2, '0')})` : 'Not yet checked against the city table') : (cu ? `市の表で未確認（${cu[0]}年${cu[1]}月まで確認済み）` : '市の表で未確認'));
     const iso = isoOf(n).replace(/-/g, '');
-    // UID は日付ごと（決まりを直して取り込み直したとき、同じ日の予定を置き換えられるように）
-    lines.push('BEGIN:VEVENT', `UID:gomi-${iso}@tools.first-ch.com`, `DTSTAMP:${stamp}`,
+    // UID は日付＋1枚の印（別の地区・別の1枚を同じカレンダーに入れても、同じ日の予定を上書きしない）
+    lines.push('BEGIN:VEVENT', `UID:gomi-${iso}-${sheet}@tools.first-ch.com`, `DTSTAMP:${stamp}`,
       `DTSTART;VALUE=DATE:${iso}`, `DTEND;VALUE=DATE:${isoOf(n + 1).replace(/-/g, '')}`,
       `SUMMARY:${icsEsc((en ? 'Collection: ' : 'ゴミ: ') + names.join(en ? ', ' : '・') + (unconf ? (en ? ' (unchecked)' : '（未確認）') : ''))}`,
       `DESCRIPTION:${icsEsc(desc.join('\n'))}`, 'TRANSP:TRANSPARENT', 'END:VEVENT');
@@ -315,8 +324,9 @@ export function toHash(o) {
 export function fromHash(hash) {
   const q = new Map(String(hash || '').replace(/^#/, '').split('&').filter(Boolean).map((kv) => {
     const i = kv.indexOf('=');
-    return i < 0 ? [kv, ''] : [kv.slice(0, i), decodeURIComponent(kv.slice(i + 1))];
-  }));
+    if (i < 0) return [kv, ''];
+    try { return [kv.slice(0, i), decodeURIComponent(kv.slice(i + 1))]; } catch { return null; } // 途中で切れた %E0 など
+  }).filter(Boolean));
   if (!q.has('r') && !q.has('y')) return null;
   const o = { year: +q.get('y') || DEFAULTS.year, startMonth: q.get('s') === '4' ? 4 : 1, confirmedUntil: q.get('c') || '' };
   o.rules = (q.get('r') || '').split(',').filter(Boolean).map((t) => {
@@ -335,9 +345,10 @@ export function fromHash(hash) {
   try { return normalize(o); } catch { return null; }
 }
 
-/** 「翌年にする」: 年を1つ進め、休み・臨時・確かめた月を空にする（決まりと起点日は残す） */
+/** 「翌年にする」: 年を1つ進め、休み・臨時・確かめた月を空にする（決まりと起点日は残す）。上限の年では何も変えない */
 export function nextYear(o) {
-  return { ...o, year: Math.min(o.year + 1, YEAR_MAX), skip: [], extra: [], confirmedUntil: '' };
+  if (o.year >= YEAR_MAX) return o;
+  return { ...o, year: o.year + 1, skip: [], extra: [], confirmedUntil: '' };
 }
 // ==================== ここまでコア ====================
 
