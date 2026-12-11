@@ -600,6 +600,38 @@ const DEFS = [
       lang: LANG,
     },
   },
+  {
+    slug: 'kyuryobi-ics',
+    apiPath: '/kyuryobi-ics/api/schedule',
+    title: '給料日・引き落とし日を、休日ずらし込みでカレンダー購読',
+    summary:
+      '毎月の支払日の条件（日＝1〜31 か "end"〈月末〉・休業日なら prev〈前の営業日〉／next〈後の営業日〉／none〈そのまま〉・名前10字まで）を最大5行受け、日本時間の今月から months か月分（1〜24・既定6）の、ずらした後の日付・条件どおりの日・ずれたか・休業日の理由を返す。' +
+      '休業日は土曜・日曜・内閣府「国民の祝日」の表にある日（振替休日・国民の休日を含む）・12/31〜1/3。31日などが無い月は月末にする。祝日が未公表の年にかかる日は date が null。' +
+      '購読用の .ics の URL（icsUrl・webcalUrl・googleUrl）と、カレンダーに入る月数（今月から祝日が公表されている年の12月まで・最長24か月）も返す。条件はURLに入るだけで保存しない。' +
+      '実際の支払日は会社・カード会社の規定で確かめること。同じIPから1分に20回まで。',
+    sends: '各行の日・休業日の扱い・名前（10字まで）',
+    fetches: false,
+    inputSchema: {
+      rules: z
+        .array(
+          z.object({
+            day: z
+              .union([z.number().int().min(1).max(31), z.literal('end')])
+              .describe('毎月の日（1〜31 の整数。短い月はその月の最後の日）か "end"（月末）'),
+            shift: z
+              .enum(['prev', 'next', 'none'])
+              .optional()
+              .describe('休業日のとき: prev＝前の営業日・next＝後の営業日・none＝そのまま（既定 prev）'),
+            name: z.string().max(10).optional().describe('カレンダーに出す名前（10字まで・半角のカンマは不可。省略時は「支払日」）'),
+          }).strict(),
+        )
+        .min(1)
+        .max(5)
+        .describe('毎月の条件（1〜5行）'),
+      months: z.number().int().min(1).max(24).optional().describe('返す月数（日本時間の今月から・1〜24・既定6）'),
+      lang: LANG,
+    },
+  },
 ];
 
 const toolName = (slug) => `app_${slug.replace(/-/g, '_')}`;

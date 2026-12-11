@@ -112,6 +112,15 @@ const jsonRes = (obj, status = 200, headers = {}) =>
   assert.ok(!parse('app_zangyo_yukyu_ichi', { url: 'https://example.com/' + 'a'.repeat(2048) }).success, 'URL は2,048字まで');
   assert.ok(!parse('app_zangyo_yukyu_ichi', { text: '' }).success, '空の本文は通さない');
   assert.ok(!parse('app_zangyo_yukyu_ichi', { text: '固定残業代', lang: 'fr' }).success, 'lang は ja / en だけ');
+  assert.ok(parse('app_kyuryobi_ics', { rules: [{ day: 25, shift: 'prev', name: '給料日' }, { day: 'end', shift: 'next' }], months: 6, lang: 'ja' }).success);
+  assert.ok(parse('app_kyuryobi_ics', { rules: [{ day: 1 }] }).success, 'shift・name・months は省ける');
+  assert.ok(!parse('app_kyuryobi_ics', {}).success, 'rules は必須');
+  assert.ok(!parse('app_kyuryobi_ics', { rules: [] }).success, '1行以上');
+  assert.ok(!parse('app_kyuryobi_ics', { rules: Array(6).fill({ day: 1 }) }).success, '5行まで');
+  assert.ok(!parse('app_kyuryobi_ics', { rules: [{ day: 32 }] }).success, '日は31まで');
+  assert.ok(!parse('app_kyuryobi_ics', { rules: [{ day: 'last' }] }).success, '月末は "end" だけ');
+  assert.ok(!parse('app_kyuryobi_ics', { rules: [{ day: 1, name: 'あ'.repeat(11) }] }).success, '名前は10字まで');
+  assert.ok(!parse('app_kyuryobi_ics', { rules: [{ day: 1 }], months: 25 }).success, 'months は24まで');
   assert.ok(parse('app_hp_sumaho_check', { url: 'https://example.com/', lang: 'ja' }).success);
   assert.ok(!parse('app_hp_sumaho_check', { lang: 'ja' }).success, 'url は必須');
   assert.ok(!parse('app_hp_sumaho_check', { url: 'https://example.com/' + 'a'.repeat(2048) }).success, 'URL は2,048字まで');
@@ -226,6 +235,7 @@ const jsonRes = (obj, status = 200, headers = {}) =>
     ['app_sankou_url', { url: 'https://example.com/' }, '/sankou-url/api/cite'],
     ['app_furui_js', { url: 'https://example.com/' }, '/furui-js/api/check'],
     ['app_zangyo_yukyu_ichi', { text: '月給280,000円（固定残業代45,000円を含む）' }, '/zangyo-yukyu-ichi/api/check'],
+    ['app_kyuryobi_ics', { rules: [{ day: 25, shift: 'prev', name: '給料日' }], months: 6 }, '/kyuryobi-ics/api/schedule'],
     ['app_myip', {}, '/myip/api/info'],
   ];
   for (const [name, args, path] of cases) {
