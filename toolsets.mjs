@@ -32,7 +32,7 @@ export const TOOLSETS = {
     'cron_explain', 'base64_encode', 'hash_generate', 'jwt_decode', 'uuid_generate', 'sql_format',
     'unixtime_convert', 'case_convert', 'cidr_calc', 'htpasswd_generate', 'encoding_convert',
   ],
-  data: ['testdata_generate', 'json_to_yaml', 'yaml_to_json', 'csv_convert', 'csv_excel_fix'],
+  data: ['testdata_generate', 'json_to_yaml', 'yaml_to_json', 'csv_convert', 'csv_excel_fix', 'post_lift'],
   apps: [], // app_* はすべてここ（名前の頭で決める。FIRSTCH_ENABLE_APPS=1 が別に要る）
 };
 

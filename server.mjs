@@ -55,6 +55,7 @@ import { aiVsSearchTool } from './ai-vs-search.mjs';
 import { emailReadAloudTool } from './email-read-aloud.mjs';
 import { renkyuPairTool } from './renkyu-pair.mjs';
 import { gomiDatesTool } from './gomi-calendar.mjs';
+import { postLiftTool } from './post-lift.mjs';
 import { kuronuriTailTool } from './kuronuri-tail.mjs';
 import { romajiNameTool } from './romaji-name.mjs';
 import { hiddenInstructionTool } from './hidden-instruction.mjs';
@@ -2530,6 +2531,32 @@ registerTool(
   async (opts) => {
     await logUsage('gomi_dates');
     return asText(gomiDatesTool(opts));
+  },
+);
+
+registerTool(
+  'post_lift',
+  {
+    title: '投稿の自分比（前30日の自分の投稿の中央値の何倍か・上位3本）',
+    description:
+      'SNS の投稿ごとの数（リーチ・表示回数・視聴回数など）を、その投稿の日より前の30日間（同じ日を含まない）の自分の投稿の中央値と比べた倍率にする（tools.first-ch.com/toko-jibunhi/ と同一ロジック）。前30日の投稿が3本未満なら全期間の中央値を使う（basis=all）。' +
+      'rows は [{date, title, value}] か、書き出しの列名のままのオブジェクトの配列（例 {"Publish time":"11/04/2026 19:00","Description":"…","Reach":1203}）。csv に CSV の文字列を渡してもよい。' +
+      'Meta Business Suite の投稿の書き出し（Publish time・Description・Reach）と YouTube Studio の表データ（Video publish time・Video title・Views・先頭の Total の行は外す）は列名で見分ける。metric（比べる数の列名）を省くとリーチ→表示回数→視聴回数の順に探す。date_column・title_column で列名を指定できる。' +
+      '日付は 2026-11-04・2026/11/04・2026年11月4日・11/04/2026（月/日/年。先頭が13以上なら日/月）・Nov 4, 2026 を読む。' +
+      'posts は [{date, title, value, base, lift, basis}] を lift の大きい順（base が0なら lift は null で最後）。top3 は上位3本、by_value_top3 は数の大きい順の上位3本（比べ用）。scope: "month" で最後の月の投稿だけを並べる（基準はそれより前の投稿からも取る）。' +
+      'ログイン・投稿の生成・他人との比較・中身の分析はしない。完全ローカル処理・ネットワーク送信なし。',
+    inputSchema: {
+      rows: z.array(z.record(z.string(), z.union([z.string(), z.number(), z.null()]))).max(5000).optional().describe('投稿の行（[{date, title, value}] か、書き出しの列名のままのオブジェクト）'),
+      csv: z.string().max(20000000).optional().describe('rows の代わりに CSV の文字列（1行目が列の名前）'),
+      metric: z.string().optional().describe('比べる数の列名（省くとリーチ→表示回数→視聴回数の順に探す。rows が {date,title,value} なら value）'),
+      date_column: z.string().optional().describe('日付の列名（省くと Publish time・Video publish time・date などから探す）'),
+      title_column: z.string().optional().describe('本文・題の列名（省くと Description・Video title・title などから探す）'),
+      scope: z.enum(['all', 'month']).optional().describe("'all'（既定・全部の投稿を並べる）か 'month'（最後の月だけ）"),
+    },
+  },
+  async (opts) => {
+    await logUsage('post_lift');
+    return asText(postLiftTool(opts));
   },
 );
 

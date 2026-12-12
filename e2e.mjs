@@ -125,6 +125,7 @@ try {
     'markdown_table',
     'marp_render',
     'openapi_doc_generate',
+    'post_lift',
     'px_rem_convert',
     'qr_generate',
     'quote_cover_memo',
@@ -1063,6 +1064,16 @@ try {
   const awErr = await request('tools/call', { name: 'ad_wording_check', arguments: { text: 'x', category: 'car' } }, 2043);
   assert.ok(awErr.result?.isError || awErr.error, `ad_wording_check should reject an unknown category: ${JSON.stringify(awErr)}`);
 
+  // post_lift: 前30日の中央値と比べた倍率。同じ日の投稿は基準に入れず、日付の読めない行は外す
+  const pl = await callTool('post_lift', { rows: [
+    { date: '2026-01-01', title: 'a', value: 100 }, { date: '2026-01-02', title: 'b', value: 200 },
+    { date: '2026-01-03', title: 'c', value: 300 }, { date: '2026-01-04', title: 'd', value: 800 },
+  ] }, 2061);
+  assert.equal(pl.posts[0].title, 'd', `post_lift: ${JSON.stringify(pl).slice(0, 400)}`);
+  assert.equal(pl.posts[0].base, 200);
+  assert.equal(pl.posts[0].lift, 4);
+  const plErr = await request('tools/call', { name: 'post_lift', arguments: {} }, 2062);
+  assert.ok(plErr.result?.isError || plErr.error, `post_lift should reject empty input: ${JSON.stringify(plErr)}`);
   // csv_excel_fix: BOM の無い UTF-8 を判定し、Shift_JIS では表せない字の置き換えが無ければ止め、あれば書き出す
   const cx = await callTool('csv_excel_fix', { text: '氏名,メモ\n𠮷田,①😀\n' }, 2031);
   assert.equal(cx.encoding, 'utf-8');
@@ -1172,7 +1183,7 @@ try {
   assert.deepEqual(withApps.prompts, ['prelaunch_site_check']);
   // プロンプトが1つも無いときは prompts の capability を出さない
   const dataOnly = await listWith({ FIRSTCH_TOOLSETS: 'data' });
-  assert.deepEqual(dataOnly.tools.sort(), ['csv_convert', 'csv_excel_fix', 'json_to_yaml', 'testdata_generate', 'yaml_to_json']);
+  assert.deepEqual(dataOnly.tools.sort(), ['csv_convert', 'csv_excel_fix', 'json_to_yaml', 'post_lift', 'testdata_generate', 'yaml_to_json']);
   assert.equal(dataOnly.capabilities.prompts, undefined);
   assert.equal(dataOnly.prompts, null, 'prompts/list should be unavailable without prompts');
   // 知らない名前だけなら絞り込まない

@@ -5977,6 +5977,48 @@ console.log('all tests passed');
   console.log('gomi_dates ok');
 }
 
+// ==================== post_lift ====================
+{
+  const { postLiftTool, PostLiftError, postLift, parseDate } = await import('./post-lift.mjs');
+  // 基準は前30日（同じ日を含まない）の中央値。3本未満なら全期間の中央値
+  const r = postLiftTool({ rows: [
+    { date: '2026-01-01', title: 'a', value: 100 }, { date: '2026-01-02', title: 'b', value: 200 },
+    { date: '2026-01-03', title: 'c', value: 300 }, { date: '2026-01-04', title: 'd', value: 800 },
+    { date: '2026-01-04', title: 'e', value: 50 },
+  ] });
+  assert.deepEqual(r.posts[0], { date: '2026-01-04', title: 'd', value: 800, base: 200, lift: 4, basis: 'prev30' });
+  assert.equal(r.posts.find((x) => x.title === 'a').basis, 'all');
+  assert.equal(r.metric, 'value');
+  // 書き出しの列名のまま・数のカンマ・米国式の日付・metric で列を選ぶ
+  const m = postLiftTool({ rows: [
+    { 'Publish time': '11/01/2026 10:00', Description: 'p1', Reach: '1,000', Likes: 10 },
+    { 'Publish time': '11/02/2026 10:00', Description: 'p2', Reach: '1,000', Likes: 10 },
+    { 'Publish time': '11/03/2026 10:00', Description: 'p3', Reach: '1,000', Likes: 10 },
+    { 'Publish time': '11/04/2026 10:00', Description: 'p4', Reach: '1,500', Likes: 40 },
+  ], metric: 'Likes' });
+  assert.equal(m.source, 'meta');
+  assert.equal(m.top3[0].title, 'p4');
+  assert.equal(m.top3[0].lift, 4);
+  // YouTube の表データ: Total の行を外して視聴回数で比べる
+  const y = postLiftTool({ csv: 'Content,Video title,Video publish time,Views\nTotal,,,999\nv1,A,"Oct 1, 2026",100\nv2,B,"Oct 2, 2026",100\nv3,C,"Oct 3, 2026",100\nv4,D,"Oct 4, 2026",250\n' });
+  assert.equal(y.source, 'youtube');
+  assert.equal(y.metric, 'Views');
+  assert.deepEqual(y.skipped_lines, [2]);
+  assert.equal(y.top3[0].lift, 2.5);
+  assert.equal(parseDate('25/11/2026'), '2026-11-25');
+  assert.ok(postLift([{ date: '2026-01-01', value: 0 }, { date: '2026-01-02', value: 0 }, { date: '2026-01-03', value: 3 }]).every((x) => x.lift === null)); // 基準（中央値）が0
+  assert.throws(() => postLiftTool({}), (e) => e instanceof PostLiftError && e.code === 'NO_INPUT');
+  assert.throws(() => postLiftTool({ rows: [{ a: 'x' }], metric: 'Reach' }), (e) => e.code === 'BAD_COLUMN');
+  // サイト側の core.js が隣にあれば、コアがバイト一致することを確かめる（CI では飛ばす）
+  const { existsSync, readFileSync } = await import('node:fs');
+  const siteCore = new URL('../FirstCHTools/site/toko-jibunhi/core.js', import.meta.url);
+  if (existsSync(siteCore)) {
+    const cut = (t) => t.slice(t.indexOf('// ==================== ここからコア'), t.indexOf('// ==================== ここまでコア'));
+    assert.equal(cut(readFileSync(new URL('./post-lift.mjs', import.meta.url), 'utf8')), cut(readFileSync(siteCore, 'utf8')), 'post-lift.mjs のコアがサイトの core.js と違う');
+  }
+  console.log('post_lift ok');
+}
+
 // ==================== ad_wording_check ====================
 {
   const { adWordingTool, check, AdWordingError, RULES } = await import('./ad-wording-check.mjs');
