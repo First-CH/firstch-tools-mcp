@@ -122,6 +122,11 @@ const jsonRes = (obj, status = 200, headers = {}) =>
   assert.ok(!parse('app_kyuryobi_ics', { rules: [{ day: 1, name: 'あ'.repeat(11) }] }).success, '名前は10字まで');
   assert.ok(!parse('app_kyuryobi_ics', { rules: [{ day: 1, name: '給料,賞与' }] }).success, '名前に半角のカンマは不可（サイトは 400 bad_name）');
   assert.ok(parse('app_kyuryobi_ics', { rules: [{ day: 1, name: '給料、賞与' }] }).success, '全角の読点は通る');
+  assert.ok(parse('app_nocode_iko_check', { url: 'https://example.com/', lang: 'ja' }).success);
+  assert.ok(!parse('app_nocode_iko_check', {}).success, 'url は必須');
+  assert.ok(!parse('app_nocode_iko_check', { url: '' }).success, 'url は空にできない');
+  assert.ok(!parse('app_nocode_iko_check', { url: 'https://example.com/' + 'a'.repeat(2100) }).success, 'url は2048字まで');
+  assert.ok(!parse('app_nocode_iko_check', { url: 'https://example.com/', lang: 'fr' }).success, 'lang は ja・en だけ');
   assert.ok(!parse('app_kyuryobi_ics', { rules: [{ day: 1 }], months: 25 }).success, 'months は24まで');
   assert.ok(parse('app_hp_sumaho_check', { url: 'https://example.com/', lang: 'ja' }).success);
   assert.ok(!parse('app_hp_sumaho_check', { lang: 'ja' }).success, 'url は必須');

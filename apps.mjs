@@ -631,7 +631,13 @@ const DEFS = [
       months: z.number().int().min(1).max(24).optional().describe('返す月数（日本時間の今月から・1〜24・既定6）'),
       lang: LANG,
     },
-  },
+  },  urlApp(
+    'nocode-iko-check',
+    '/nocode-iko-check/api/check',
+    'STUDIO・Wixから乗り換える前の移行チェック',
+    '公開サイトのトップページを1回と、同じサイトの sitemap.xml（索引なら子の sitemap を最大6本）だけを取得し、使っているサービス（STUDIO・Wix・ペライチ・Framer・Webflow）の判定と根拠、sitemap から数えたページ数と、子 sitemap の名前・URLの形から推定した CMS 部分（ブログ・お知らせなど）、乗り換えで作り直しになる5項目（フォーム・予約や地図などの外部の埋め込み・動き・多言語・独自ドメイン）と、制作会社に聞く質問文を返す。全ページの巡回・コードへの変換・見た目の一致率・保存はしない。ページと sitemap の原文は返さない。同じ接続元から10分に20回までが目安。',
+    { urlLabel: '今のサイトのURL（トップページ）', slow: true },
+  ),
 ];
 
 const toolName = (slug) => `app_${slug.replace(/-/g, '_')}`;
