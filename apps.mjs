@@ -622,7 +622,7 @@ const DEFS = [
               .enum(['prev', 'next', 'none'])
               .optional()
               .describe('休業日のとき: prev＝前の営業日・next＝後の営業日・none＝そのまま（既定 prev）'),
-            name: z.string().max(10).optional().describe('カレンダーに出す名前（10字まで・半角のカンマは不可。省略時は「支払日」）'),
+            name: z.string().max(10).regex(/^[^,]*$/, '半角のカンマは使えない').optional().describe('カレンダーに出す名前（10字まで・半角のカンマは不可。省略時は「支払日」）'),
           }).strict(),
         )
         .min(1)
