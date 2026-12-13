@@ -631,6 +631,25 @@ const DEFS = [
       months: z.number().int().min(1).max(24).optional().describe('返す月数（日本時間の今月から・1〜24・既定6）'),
       lang: LANG,
     },
+  },
+  {
+    slug: 'kyou-tsukaeru',
+    apiPath: '/kyou-tsukaeru/api/limit',
+    title: '今日使える金額（残りの予算と日数から今日の上限）',
+    summary:
+      '残りの生活費（budget）を、今日（日本時間。date で指定も可）から期間の最後の日までの日数（今日を含む）で割り、今日の上限（円未満切り捨て）・今日使った額（spent）を引いた残り・上限を超えたかを返す。' +
+      '期間は「次の給料日の前日まで」（payday＝毎月の日1〜31・31は末日・休業日なら前の営業日へずらす）か「月末まで」（period: month）。休業日は土曜・日曜・内閣府「国民の祝日」の表にある日・12/31〜1/3。' +
+      '目安の計算で、実際の残高は口座で確かめること。何も保存しない。同じIPから1分に30回まで。',
+    sends: '生活費・今日使った額・期間の種類・給料日・日付（任意）',
+    fetches: false,
+    inputSchema: {
+      budget: z.number().int().min(1).max(99999999).describe('期間の最後の日までに使える残りの生活費（円・1〜99,999,999）'),
+      spent: z.number().int().min(0).max(9999999).optional().describe('今日すでに使った額（円・0〜9,999,999・既定0）'),
+      period: z.enum(['payday', 'month']).optional().describe('payday＝次の給料日の前日まで・month＝月末まで（既定 payday）'),
+      payday: z.number().int().min(1).max(31).optional().describe('給料日（毎月の日1〜31・31は末日。period が payday のとき使う・既定25）'),
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('今日として扱う日付（YYYY-MM-DD・2000-01-01〜2100-12-31・既定は日本時間の今日）'),
+      lang: LANG,
+    },
   },  urlApp(
     'nocode-iko-check',
     '/nocode-iko-check/api/check',

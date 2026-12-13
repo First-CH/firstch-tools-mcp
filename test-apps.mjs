@@ -122,6 +122,15 @@ const jsonRes = (obj, status = 200, headers = {}) =>
   assert.ok(!parse('app_kyuryobi_ics', { rules: [{ day: 1, name: 'あ'.repeat(11) }] }).success, '名前は10字まで');
   assert.ok(!parse('app_kyuryobi_ics', { rules: [{ day: 1, name: '給料,賞与' }] }).success, '名前に半角のカンマは不可（サイトは 400 bad_name）');
   assert.ok(parse('app_kyuryobi_ics', { rules: [{ day: 1, name: '給料、賞与' }] }).success, '全角の読点は通る');
+  assert.ok(parse('app_kyou_tsukaeru', { budget: 100000, spent: 850, period: 'payday', payday: 25, date: '2026-12-14', lang: 'ja' }).success);
+  assert.ok(parse('app_kyou_tsukaeru', { budget: 1 }).success, 'budget のほかは省ける');
+  assert.ok(!parse('app_kyou_tsukaeru', {}).success, 'budget は必須');
+  assert.ok(!parse('app_kyou_tsukaeru', { budget: 0 }).success, 'budget は1以上');
+  assert.ok(!parse('app_kyou_tsukaeru', { budget: 100000000 }).success, 'budget は99,999,999まで');
+  assert.ok(!parse('app_kyou_tsukaeru', { budget: 1000, spent: 10000000 }).success, 'spent は9,999,999まで');
+  assert.ok(!parse('app_kyou_tsukaeru', { budget: 1000, payday: 32 }).success, '給料日は31まで');
+  assert.ok(!parse('app_kyou_tsukaeru', { budget: 1000, period: 'week' }).success, 'period は payday か month');
+  assert.ok(!parse('app_kyou_tsukaeru', { budget: 1000, date: '2026/12/14' }).success, 'date は YYYY-MM-DD');
   assert.ok(parse('app_nocode_iko_check', { url: 'https://example.com/', lang: 'ja' }).success);
   assert.ok(!parse('app_nocode_iko_check', {}).success, 'url は必須');
   assert.ok(!parse('app_nocode_iko_check', { url: '' }).success, 'url は空にできない');
