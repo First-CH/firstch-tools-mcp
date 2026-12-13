@@ -105,6 +105,7 @@ try {
     'csv_excel_fix',
     'date_calc',
     'diff_check',
+    'dot_shopfront',
     'dpi_calc',
     'email_read_aloud',
     'encoding_convert',
@@ -1074,6 +1075,15 @@ try {
   assert.equal(pl.posts[0].lift, 4);
   const plErr = await request('tools/call', { name: 'post_lift', arguments: {} }, 2062);
   assert.ok(plErr.result?.isError || plErr.error, `post_lift should reject empty input: ${JSON.stringify(plErr)}`);
+  // dot_shopfront: 屋号から店先の SVG。日本語の値を受け、看板の文字は <text> で逃がす
+  const ds = await callTool('dot_shopfront', { name: '<喫茶>', type: '屋台', time: '夜', size: 'wide' }, 2071);
+  assert.equal(ds.width, 1200, `dot_shopfront: ${JSON.stringify(ds).slice(0, 300)}`);
+  assert.equal(ds.height, 630);
+  assert.equal(ds.options.type, 'yatai');
+  assert.match(ds.svg, /^<svg [^>]*viewBox="0 0 120 63"/);
+  assert.match(ds.svg, />&lt;喫茶&gt;<\/text>/);
+  const dsErr = await request('tools/call', { name: 'dot_shopfront', arguments: { name: 3 } }, 2072);
+  assert.ok(dsErr.result?.isError || dsErr.error, `dot_shopfront should reject a non-string name: ${JSON.stringify(dsErr)}`);
   // csv_excel_fix: BOM の無い UTF-8 を判定し、Shift_JIS では表せない字の置き換えが無ければ止め、あれば書き出す
   const cx = await callTool('csv_excel_fix', { text: '氏名,メモ\n𠮷田,①😀\n' }, 2031);
   assert.equal(cx.encoding, 'utf-8');
@@ -1166,7 +1176,7 @@ try {
 
   // FIRSTCH_TOOLSETS: カテゴリで絞る。知らない名前は標準エラーに警告して無視する
   const image = await listWith({ FIRSTCH_TOOLSETS: 'image, bogus' });
-  assert.deepEqual(image.tools.sort(), ['comfy_png_leak_scan', 'dpi_calc', 'kuronuri_tail', 'webp_convert']);
+  assert.deepEqual(image.tools.sort(), ['comfy_png_leak_scan', 'dot_shopfront', 'dpi_calc', 'kuronuri_tail', 'webp_convert']);
   assert.deepEqual(image.prompts, ['image_before_publish']);
   assert.match(image.stderr, /FIRSTCH_TOOLSETS[^\n]*bogus/);
   // ツールセットに apps を書いただけでは app_* は出ない（FIRSTCH_ENABLE_APPS=1 が要る）

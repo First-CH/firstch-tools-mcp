@@ -5637,7 +5637,7 @@ components:
   // 絞り込み
   const only = (v) => registered.filter((n) => isToolEnabled(n, parseToolsets(v).selected));
   assert.deepEqual(only(undefined).sort(), [...registered].sort());
-  assert.deepEqual(only('image').sort(), ['comfy_png_leak_scan', 'dpi_calc', 'kuronuri_tail', 'webp_convert']);
+  assert.deepEqual(only('image').sort(), ['comfy_png_leak_scan', 'dot_shopfront', 'dpi_calc', 'kuronuri_tail', 'webp_convert']);
   assert.equal(only('web,seo').length, TOOLSETS.web.length + TOOLSETS.seo.length);
   assert.deepEqual(only('apps'), [], 'apps だけなら端末内のツールは出さない');
   assert.equal(isToolEnabled('app_meta_check', parseToolsets('web').selected), false);
@@ -6017,6 +6017,32 @@ console.log('all tests passed');
     assert.equal(cut(readFileSync(new URL('./post-lift.mjs', import.meta.url), 'utf8')), cut(readFileSync(siteCore, 'utf8')), 'post-lift.mjs のコアがサイトの core.js と違う');
   }
   console.log('post_lift ok');
+}
+
+// ==================== dot_shopfront ====================
+{
+  const { dotShopfrontTool, DotShopfrontError, buildScene, SIGN_INNER_W, TYPES } = await import('./dot-shopfront.mjs');
+  const r = dotShopfrontTool({});
+  assert.equal(r.width, 1080);
+  assert.equal(r.height, 1080);
+  assert.deepEqual(r.options, { name: '〇〇堂', sign: '〇〇堂', noren: 'kon', gara: 'muji', type: 'nikai', time: 'yu', size: 'square' });
+  assert.equal(r.grid.dots, 72 * 72);
+  assert.match(r.svg, /<title>〇〇堂の店先<\/title>/);
+  const w = dotShopfrontTool({ name: 'あいうえおかきくけこさしすせそ', noren: 'えんじ', gara: '丸紋', type: '角店', time: '昼', size: '横長' });
+  assert.equal(w.options.name, 'あいうえおかきくけこさし');
+  assert.deepEqual([w.options.noren, w.options.gara, w.options.type, w.options.time, w.width, w.height], ['enji', 'maru', 'kado', 'hiru', 1200, 630]);
+  assert.equal(dotShopfrontTool({ type: 'castle' }).options.type, 'nikai');
+  assert.equal(dotShopfrontTool({ name: '店' }).svg, dotShopfrontTool({ name: '店' }).svg);
+  for (const type of TYPES) assert.equal(buildScene({ type }).area.w, SIGN_INNER_W[type]);
+  assert.throws(() => dotShopfrontTool({ name: 1 }), (e) => e instanceof DotShopfrontError && e.code === 'BAD_INPUT');
+  // サイト側の core.js が隣にあれば、コアがバイト一致することを確かめる（CI では飛ばす）
+  const { existsSync, readFileSync } = await import('node:fs');
+  const siteCore = new URL('../FirstCHTools/site/dot-misesaki/core.js', import.meta.url);
+  if (existsSync(siteCore)) {
+    const cut = (t) => t.slice(t.indexOf('// ==================== ここからコア'), t.indexOf('// ==================== ここまでコア'));
+    assert.equal(cut(readFileSync(new URL('./dot-shopfront.mjs', import.meta.url), 'utf8')), cut(readFileSync(siteCore, 'utf8')), 'dot-shopfront.mjs のコアがサイトの core.js と違う');
+  }
+  console.log('dot_shopfront ok');
 }
 
 // ==================== ad_wording_check ====================

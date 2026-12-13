@@ -56,6 +56,7 @@ import { emailReadAloudTool } from './email-read-aloud.mjs';
 import { renkyuPairTool } from './renkyu-pair.mjs';
 import { gomiDatesTool } from './gomi-calendar.mjs';
 import { postLiftTool } from './post-lift.mjs';
+import { dotShopfrontTool } from './dot-shopfront.mjs';
 import { kuronuriTailTool } from './kuronuri-tail.mjs';
 import { romajiNameTool } from './romaji-name.mjs';
 import { hiddenInstructionTool } from './hidden-instruction.mjs';
@@ -2557,6 +2558,30 @@ registerTool(
   async (opts) => {
     await logUsage('post_lift');
     return asText(postLiftTool(opts));
+  },
+);
+
+registerTool(
+  'dot_shopfront',
+  {
+    title: 'ドット絵の店先（屋号とのれん・建物・時間帯から SVG）',
+    description:
+      '屋号から、看板とのれんの掛かった昭和の商店街風の店先をドット絵の SVG で返す（tools.first-ch.com/dot-misesaki/ と同じ絵）。' +
+      'noren（のれんの色: kon 紺・enji えんじ・karashi からし・midori 深緑・shiro 白）・gara（柄: muji 無地・shima 縞・maru 丸紋・koshi 格子）・type（建物: nikai 木造2階・kado 角店・yatai 屋台）・time（hiru 昼・yu 夕・yoru 夜）・size（square 72×72マス＝1080×1080・wide 120×63マス＝1200×630）。日本語の名前（紺・屋台・夜・横長 など）でも受け、知らない値は既定に戻す。' +
+      '同じ入力なら同じ絵。看板の文字はドットではなく SVG の <text>（サイトは文字もドット）。SNS のアイコン・告知用の自分の店の絵に。共有・掲載・決済はしない。完全ローカル処理・ネットワーク送信なし。',
+    inputSchema: {
+      name: z.string().max(200).optional().describe('屋号（12字まで使う。省くと 〇〇堂）'),
+      sign: z.string().max(200).optional().describe('看板の文字（省くと屋号と同じ・12字まで）'),
+      noren: z.string().optional().describe('のれんの色: kon・enji・karashi・midori・shiro（既定 kon）'),
+      gara: z.string().optional().describe('のれんの柄: muji・shima・maru・koshi（既定 muji）'),
+      type: z.string().optional().describe('建物: nikai（木造2階）・kado（角店）・yatai（屋台）（既定 nikai）'),
+      time: z.string().optional().describe('時間帯: hiru・yu・yoru（既定 yu）'),
+      size: z.string().optional().describe("'square'（既定・1080×1080）か 'wide'（1200×630）"),
+    },
+  },
+  async (opts) => {
+    await logUsage('dot_shopfront');
+    return asText(dotShopfrontTool(opts));
   },
 );
 

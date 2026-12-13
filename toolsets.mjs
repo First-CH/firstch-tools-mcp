@@ -23,7 +23,7 @@ export const TOOLSETS = {
     'reply_check', 'email_read_aloud', 'renkyu_pair_plan', 'romaji_name_check', 'shift_notice_dates', 'make_rota',
     'ad_wording_check', 'gomi_dates',
   ],
-  image: ['webp_convert', 'comfy_png_leak_scan', 'kuronuri_tail', 'dpi_calc'],
+  image: ['webp_convert', 'comfy_png_leak_scan', 'kuronuri_tail', 'dpi_calc', 'dot_shopfront'],
   doc: [
     'marp_render', 'html_to_markdown', 'markdown_table', 'openapi_doc_generate', 'wiki_doc_lint',
     'diff_check', 'lines_process', 'hidden_instruction_scan', 'quote_cover_memo',
