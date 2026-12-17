@@ -6073,3 +6073,29 @@ console.log('all tests passed');
   }
   console.log('ok ad_wording_check');
 }
+
+// ==================== shift_to_ics ====================
+{
+  const { shiftToIcsTool, shiftToIcs, ShiftError, parseDateCell } = await import('./shift-to-ics.mjs');
+  const r = shiftToIcsTool({ dates_row: '12/29\t12/30\t12/31\t1/1\t1/2\t1/3\t1/4\n火\t水\t木\t金\t土\t日\t月', my_row: '早\t遅\t夜\t明\t休\t遅\t早' });
+  assert.equal(r.event_count, 5);
+  assert.deepEqual(r.period, { start: '2026-12-29', end: '2027-01-04', days: 7, text: '2026/12/29(火)〜2027/1/4(月)' });
+  assert.deepEqual(r.events[2], { date: '2026-12-31', title: '夜勤', start: '22:00', end: '07:00', ends_next_day: true });
+  assert.match(r.ics, /DTEND;TZID=Asia\/Tokyo:20270101T070000/);
+  assert.equal(shiftToIcsTool({ dates_row: '1\t2', my_row: 'A\t休', codes: { A: '10:00-18:00' }, start_month: '2027-03' }).period.start, '2027-03-01');
+  assert.deepEqual(parseDateCell('12月29日(火)'), { m: 12, d: 29 });
+  assert.throws(() => shiftToIcsTool({ dates_row: '29\t30', my_row: 'A\t早' }), (e) => e instanceof ShiftError && e.code === 'UNSET_CODE');
+  assert.throws(() => shiftToIcsTool({ dates_row: '29\t年始\t1', my_row: '早\t早\t早' }), (e) => e.code === 'BAD_DATE');
+  assert.throws(() => shiftToIcsTool({ dates_row: '29', my_row: '早', start_month: 'xx' }), (e) => e.code === 'BAD_START_MONTH');
+  assert.throws(() => shiftToIcsTool({ my_row: '早' }), (e) => e.code === 'NO_DATES');
+  assert.equal(typeof shiftToIcs, 'function');
+  // サイト側の core.js が隣にあれば、コアがバイト一致することを確かめる（CI では飛ばす）
+  const { existsSync, readFileSync } = await import('node:fs');
+  const siteCore = new URL('../FirstCHTools/site/shift-calendar-ics/core.js', import.meta.url);
+  if (existsSync(siteCore)) {
+    const cut = (t) => t.slice(t.indexOf('// ==================== ここからコア'), t.indexOf('// ==================== ここまでコア'));
+    assert.equal(cut(readFileSync(new URL('./shift-to-ics.mjs', import.meta.url), 'utf8')), cut(readFileSync(siteCore, 'utf8')), 'shift-to-ics.mjs のコアがサイトの core.js と違う');
+  }
+  console.log('shift_to_ics ok');
+}
+

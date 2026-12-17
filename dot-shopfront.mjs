@@ -32,7 +32,7 @@ const pick = (kind, v, list, def) => {
   const a = ALIAS[kind][s] || ALIAS[kind][s.toLowerCase()];
   return a || def;
 };
-const cut = (s, n) => Array.from(String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]/g, '').trim()).slice(0, n).join('');
+const cut = (s, n) => Array.from(String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f\ufffe\uffff]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '').trim()).slice(0, n).join('');
 
 // 入力をそろえる（知らない値は既定に戻す。屋号と看板は12字まで）
 export function normalize(o = {}) {
@@ -406,7 +406,7 @@ export function sceneToSvg(sc, opts = {}) {
       x += n;
     }
   }
-  const title = o.empty ? '空き地' : `${o.sign || o.name || ''}の店先`;
+  const title = o.empty ? '空き地' : (o.sign || o.name) ? `${o.sign || o.name}の店先` : '店先';
   let body = '';
   for (const [c, d] of paths) body += `<path fill="${c}" d="${d}"/>`;
   if (sc.text) {

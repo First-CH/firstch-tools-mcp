@@ -138,6 +138,7 @@ try {
     'robotstxt_generate',
     'serp_check',
     'shift_notice_dates',
+    'shift_to_ics',
     'slug_generate',
     'sql_format',
     'testdata_generate',
@@ -1075,6 +1076,13 @@ try {
   assert.equal(pl.posts[0].lift, 4);
   const plErr = await request('tools/call', { name: 'post_lift', arguments: {} }, 2062);
   assert.ok(plErr.result?.isError || plErr.error, `post_lift should reject empty input: ${JSON.stringify(plErr)}`);
+  // shift_to_ics: 勤務表の2行から .ics。夜勤は日をまたぐ1件・初めて見る記号は断る
+  const si = await callTool('shift_to_ics', { dates_row: '12/29\t12/30\t12/31\t1/1\t1/2', my_row: '山田\t早\t遅\t夜\t明\t休' }, 2081);
+  assert.equal(si.event_count, 3, `shift_to_ics: ${JSON.stringify(si).slice(0, 300)}`);
+  assert.match(si.ics, /DTSTART;TZID=Asia\/Tokyo:20261231T220000\r\nDTEND;TZID=Asia\/Tokyo:20270101T070000/);
+  assert.match(si.list, /12\/31\(木\) 夜勤 22:00-翌7:00/);
+  const siErr = await request('tools/call', { name: 'shift_to_ics', arguments: { dates_row: '29\t30', my_row: 'A\t早' } }, 2082);
+  assert.ok(siErr.result?.isError || siErr.error, `shift_to_ics should refuse an unset symbol: ${JSON.stringify(siErr)}`);
   // dot_shopfront: 屋号から店先の SVG。日本語の値を受け、看板の文字は <text> で逃がす
   const ds = await callTool('dot_shopfront', { name: '<喫茶>', type: '屋台', time: '夜', size: 'wide' }, 2071);
   assert.equal(ds.width, 1200, `dot_shopfront: ${JSON.stringify(ds).slice(0, 300)}`);

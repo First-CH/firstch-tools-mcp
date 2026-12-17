@@ -56,6 +56,7 @@ import { emailReadAloudTool } from './email-read-aloud.mjs';
 import { renkyuPairTool } from './renkyu-pair.mjs';
 import { gomiDatesTool } from './gomi-calendar.mjs';
 import { postLiftTool } from './post-lift.mjs';
+import { shiftToIcsTool } from './shift-to-ics.mjs';
 import { dotShopfrontTool } from './dot-shopfront.mjs';
 import { kuronuriTailTool } from './kuronuri-tail.mjs';
 import { romajiNameTool } from './romaji-name.mjs';
@@ -2558,6 +2559,29 @@ registerTool(
   async (opts) => {
     await logUsage('post_lift');
     return asText(postLiftTool(opts));
+  },
+);
+
+registerTool(
+  'shift_to_ics',
+  {
+    title: '勤務表の自分の行から1か月分の予定（.ics）',
+    description:
+      '勤務表の「日付の行」（dates_row）と「自分の行」（my_row）の文字列（Excel・共有シートからコピーしたタブ区切りのまま。名前の列や曜日の行が付いていてもよい）と記号の表（codes）から、カレンダーに取り込める .ics の文字列を返す（tools.first-ch.com/shift-calendar-ics/ と同一ロジック・TZID=Asia/Tokyo）。' +
+      '記号の既定は 早=9:00-17:00（予定名 早番）・遅=13:00-22:00（遅番）・夜=22:00-翌7:00（夜勤）、休・公・明・有と空欄は予定なし。codes は {"A": "10:00-18:00", "夜": "21:30-翌6:30", "休": null} のように、記号→時刻（"9:00-17:00"）か {title, start, end}、予定なしは null。終わりが始まり以前なら終わりを翌日にする（夜勤は日をまたぐ1件）。' +
+      '日付は「29」「29日」「29(火)」「12/29」「12月29日」「2026/12/29」を読み、曜日だけの行は除く。年月が無ければ、1から始まる行は来月、途中の日から始まる行は今月とし、31→1で翌月、12月→1月で翌年に進める（start_month: "2027-01" で最初の列の年月を決められる）。' +
+      '日付の行と自分の行を取り違えても、日付が読める方を日付の行にする。表に無い記号があるとき（UNSET_CODE）と読めない日付があるとき（BAD_DATE）は、直し方を付けて断る。' +
+      '返すのは ics・period・events・list（「12/31(木) 夜勤 22:00-翌7:00」形式）。画像の読み取り・全員分の作成・給料計算・カレンダーとの同期はしない。完全ローカル処理・ネットワーク送信なし。',
+    inputSchema: {
+      dates_row: z.string().max(20000).describe('勤務表の日付の行（タブ区切りのまま。曜日の行が続いてもよい）'),
+      my_row: z.string().max(20000).describe('自分の行（タブ区切りのまま。名前の列が付いていてもよい）'),
+      codes: z.record(z.string(), z.union([z.string(), z.null(), z.object({ title: z.string().optional(), start: z.string(), end: z.string() })])).optional().describe('記号の表。値は "9:00-17:00"・{title,start,end}・null（予定なし）'),
+      start_month: z.string().optional().describe('最初の列の年月 "2027-01"（日付に年月が無いときに使う）'),
+    },
+  },
+  async (opts) => {
+    await logUsage('shift_to_ics');
+    return asText(shiftToIcsTool(opts));
   },
 );
 
