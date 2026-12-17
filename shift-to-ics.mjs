@@ -54,9 +54,8 @@ export function parseGrid(text) {
         return acc;
       }, []);
     }
-    while (cells.length && cells[cells.length - 1] === '') cells.pop();
     return cells;
-  }).filter((r) => r.length);
+  }).filter((r) => r.some((x) => x !== ''));
 }
 export const gridText = (rows) => rows.map((r) => r.join('\t')).join('\n');
 
@@ -129,6 +128,9 @@ export function resolveDates(cells, { now = todayYmd(), start = null } = {}) {
   return { days, errors, i0, i1 };
 }
 
+// 末尾の空セルを除く（自分の行は空欄＝休みの列数が名前の列の判定に要るので、貼ったまま残す）
+const trimEnd = (cells) => { const c = cells.slice(); while (c.length && c[c.length - 1] === '') c.pop(); return c; };
+
 // 2つの貼り付けから「日付の行」と「自分の行」を決める（日付が読める方が日付の行。逆なら入れ替える）
 export function pickInputs(datesText, mineText) {
   const r1 = parseGrid(datesText);
@@ -139,7 +141,7 @@ export function pickInputs(datesText, mineText) {
   const dr = swapped ? r2 : r1;
   const mr = swapped ? r1 : r2;
   const bd = swapped ? b2 : b1;
-  const dateCells = bd.index === null ? [] : dr[bd.index];
+  const dateCells = bd.index === null ? [] : trimEnd(dr[bd.index]);
   const mineIdx = mr.findIndex((r) => r.length);
   const mineCells = mineIdx < 0 ? [] : mr[mineIdx];
   return { swapped, dateRows: dr, dateRowIndex: bd.index, dateCells, mineRows: mr, mineRowIndex: mineIdx, mineCells };
@@ -148,7 +150,12 @@ export function pickInputs(datesText, mineText) {
 // 自分の行を日付の列に合わせる。名前の列が付いて長いときは先頭を、日付の行にだけ見出しの列があるときは先頭をずらす
 export function alignOffset(dateCells, mineCells, i0) {
   const dn = dateCells.length; const sn = mineCells.length;
-  if (sn > dn) return sn - dn;
+  if (sn > dn) {
+    // 末尾に数字だけの列（合計時間など）があれば、その分は先頭の名前の列に数えない
+    let n = sn;
+    while (n > dn && /^[\d.:]+$/.test(mineCells[n - 1])) n--;
+    return n - dn;
+  }
   if (i0 > 0 && sn === dn - i0) return -i0;
   return 0;
 }
@@ -278,14 +285,10 @@ function fold(line) {
   out.push(cur);
   return out;
 }
-function hash36(s) {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
-  return h.toString(36);
-}
 const stampOf = (d) => `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`;
 const dtOf = (y, m, d, hm) => `${y}${pad(m)}${pad(d)}T${hm.replace(':', '')}00`;
-// 予定ごとに決まった UID を付ける（同じ表を取り込み直しても重ならない）
+// 日付ごとに決まった UID を付ける（1日1件。記号や時刻が変わった表を取り込み直しても、同じ日の予定は置き換わる。
+// 予定なしに変えた日の古い予定は消えないので、カレンダー側で消す）
 export function toIcs(events, { stamp = new Date() } = {}) {
   const lines = [
     'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//First CH//Shift Calendar ICS//JA', 'CALSCALE:GREGORIAN',
@@ -294,7 +297,7 @@ export function toIcs(events, { stamp = new Date() } = {}) {
   const ds = stampOf(stamp);
   for (const e of events) {
     lines.push('BEGIN:VEVENT');
-    lines.push(`UID:${dtOf(e.y, e.m, e.d, e.start)}-${hash36(`${e.sym}|${e.title}|${e.start}|${e.end}`)}@tools.first-ch.com`);
+    lines.push(`UID:shift-${e.y}${pad(e.m)}${pad(e.d)}@tools.first-ch.com`);
     lines.push(`DTSTAMP:${ds}`);
     lines.push(`DTSTART;TZID=Asia/Tokyo:${dtOf(e.y, e.m, e.d, e.start)}`);
     lines.push(`DTEND;TZID=Asia/Tokyo:${dtOf(e.endY, e.endM, e.endD, e.end)}`);
