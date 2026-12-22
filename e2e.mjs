@@ -249,6 +249,11 @@ try {
       assert.ok(!existsSync(out), 'testdata_generate must not create a file outside the allowed dirs');
       await denied('json_to_yaml', { path: '/etc/hosts' }, 9002);
       await denied('webp_convert', { paths: ['/etc/hosts'] }, 9003);
+      await denied('diff_check', { pathA: '/etc/hosts', b: 'x' }, 9005);
+      await denied('diff_check', { a: 'x', pathB: '/etc/hosts' }, 9006);
+      // 出力先は許可内（一時フォルダ）にして、読み取り側の検査だけで断られることを確かめる
+      await denied('marp_render', { inputPath: '/etc/hosts', formats: ['html'], outputPath: join(tmpdir(), 'firstch-e2e-marp-must-not-exist') }, 9007);
+      assert.ok(!existsSync(join(tmpdir(), 'firstch-e2e-marp-must-not-exist.html')), 'marp_render must not render an unreadable input');
     }
     await denied('lines_process', { text: 'a', outputPath: join(tmpdir(), '.zshrc'), overwrite: true }, 9004);
   }
