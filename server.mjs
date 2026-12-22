@@ -9,10 +9,11 @@ import { parseToolsets, toolsetOf, isToolEnabled, TOOLSET_NAMES } from './toolse
 import { availablePrompts } from './prompts.mjs';
 import { appendFile } from 'node:fs/promises';
 import { writeOutput } from './fs-safe.mjs';
+import { readGuarded, allowedDirsWarnings } from './path-guard.mjs';
 import { createRequire } from 'node:module';
 import { contrastCheck, countChars, buildJsonLd, analyzeEncoding, convertEncoding } from './lib.mjs';
 import { generateTestData, FIELDS, DEFAULT_FIELDS, PRESETS } from './testdata.mjs';
-import { convertToWebp } from './webp.mjs';
+import { convertPathsToWebp } from './webp.mjs';
 import { renderMarp } from './marp.mjs';
 import { diffCheck } from './diff.mjs';
 import { cronExplain } from './cron.mjs';
@@ -244,17 +245,8 @@ registerTool(
   },
   async ({ paths, quality, outputDir, overwrite }) => {
     await logUsage('webp_convert');
-    const { join, basename } = await import('node:path');
-    const results = [];
-    for (const p of paths) {
-      try {
-        const output = outputDir ? join(outputDir, basename(p).replace(/\.[^.]+$/, '') + '.webp') : undefined;
-        results.push(await convertToWebp(p, { quality, output, overwrite }));
-      } catch (e) {
-        results.push({ input: p, error: String(e.message || e) });
-      }
-    }
-    return asText({ converted: results.filter((r) => !r.error).length, results });
+    // 全件の入力・出力を先に検査し、1件でも許可外なら全体を拒否する（webp.mjs）
+    return asText(await convertPathsToWebp(paths, { quality, outputDir, overwrite }));
   },
 );
 
@@ -425,15 +417,16 @@ registerTool(
     let md = markdown;
     let outBase = outputPath;
     let docTitle = title;
+    let baseDir; // 相対パスの画像の基準（inputPath から読むときはその場所）
     if ((md === undefined || md === '') && inputPath) {
-      const { readFile } = await import('node:fs/promises');
-      const { basename, extname } = await import('node:path');
-      md = await readFile(inputPath, 'utf8');
+      const { basename, extname, dirname } = await import('node:path');
+      md = await readGuarded(inputPath, 'utf8');
+      baseDir = dirname(inputPath);
       if (!outBase) outBase = inputPath; // 既定は入力と同じ場所・同名
       if (!docTitle) docTitle = basename(inputPath, extname(inputPath));
     }
     if (md === undefined || md === '') throw new Error('markdown か inputPath のどちらかが必要です');
-    return asText(await renderMarp(md, { theme, formats, outputPath: outBase, title: docTitle, overwrite, allowRemote }));
+    return asText(await renderMarp(md, { theme, formats, outputPath: outBase, title: docTitle, overwrite, allowRemote, baseDir }));
   },
 );
 
@@ -511,12 +504,10 @@ registerTool(
     let textA = a;
     let textB = b;
     if (textA === undefined && pathA) {
-      const { readFile } = await import('node:fs/promises');
-      textA = await readFile(pathA, 'utf8');
+      textA = await readGuarded(pathA, 'utf8');
     }
     if (textB === undefined && pathB) {
-      const { readFile } = await import('node:fs/promises');
-      textB = await readFile(pathB, 'utf8');
+      textB = await readGuarded(pathB, 'utf8');
     }
     if (textA === undefined || textB === undefined) {
       throw new Error('a/b（テキスト）か pathA/pathB（ファイルパス）で、両側の入力を渡してください');
@@ -2608,5 +2599,9 @@ registerTool(
     return asText(dotShopfrontTool(opts));
   },
 );
+
+// ファイルの許可フォルダ（FIRSTCH_TOOLS_MCP_ALLOWED_DIRS）の設定ミスは、起動時に stderr へ知らせる
+// （無視した項目・有効なフォルダが0件で全拒否になること。stdout は MCP の通信なので使わない）
+for (const w of await allowedDirsWarnings().catch(() => [])) console.error(`[firstch-tools-mcp] 警告: ${w}`);
 
 serveStdio(buildServer);

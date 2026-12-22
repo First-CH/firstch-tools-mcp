@@ -7,7 +7,7 @@
  * PNG はチャンクを順に読み CRC を確かめて IEND まで、JPEG はマーカーを順に読んで本体の EOI まで（EXIF の埋め込みサムネイルの FFD9 は終端にしない）を
  * 画像とみなし、その後ろに付いたデータの有無とバイト数を返す。透けの判定・後ろのデータからの復元はしない。完全ローカル処理・ネットワーク送信なし。 */
 
-import { readFile, stat } from 'node:fs/promises';
+import { readGuarded, statGuardedOrNull } from './path-guard.mjs';
 import path from 'node:path';
 
 // ===== ここからコア =====
@@ -132,10 +132,10 @@ export async function kuronuriTailTool(opts = {}) {
     source = 'base64';
   } else if (opts.path) {
     if (!path.isAbsolute(opts.path)) throw new KuronuriTailError('PATH_NOT_ABSOLUTE', 'path must be an absolute path');
-    const st = await stat(opts.path).catch(() => null);
+    const st = await statGuardedOrNull(opts.path);
     if (!st || !st.isFile()) throw new KuronuriTailError('NOT_FOUND', 'file not found: ' + opts.path);
     if (st.size > MAX_BYTES) throw new KuronuriTailError('TOO_LARGE', 'files over 50 MB are not read');
-    bytes = new Uint8Array(await readFile(opts.path));
+    bytes = new Uint8Array(await readGuarded(opts.path));
     source = 'path';
   } else throw new KuronuriTailError('NO_INPUT', 'pass base64 (or an absolute path)');
   if (bytes.length > MAX_BYTES) throw new KuronuriTailError('TOO_LARGE', 'images over 50 MB are not read');

@@ -6,7 +6,7 @@
 // 挟んだ範囲を sed で切り出して diff すれば同期漏れを機械確認できる（csv-json.mjs と同じ手順。
 // 手順そのものは FirstCHTools の CLAUDE.md を参照）。追記は必ずコアの終わりより下へ。
 // DOM（DOMParser / innerHTML）に依存しないので、Node でもブラウザでも同じ結果になる。
-import { readFile } from 'node:fs/promises';
+import { readGuarded } from './path-guard.mjs';
 import { writeOutput } from './fs-safe.mjs';
 import { basename } from 'node:path';
 
@@ -1157,7 +1157,7 @@ export async function htmlToMarkdownTool(opts = {}) {
     return value;
   };
 
-  const source = hasHtml ? String(o.html) : await readFile(o.path, 'utf8');
+  const source = hasHtml ? String(o.html) : await readGuarded(o.path, 'utf8');
   const options = {
     headings: enumOpt('headings', o.headings, HM_HEADING_STYLES),
     bullet: enumOpt('bullet', o.bullet, HM_BULLETS),

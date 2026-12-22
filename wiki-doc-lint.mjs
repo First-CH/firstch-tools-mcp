@@ -10,7 +10,7 @@
  * 内容がほぼ同じページ・どこからもリンクされていないページ・表記ゆれや旧称・リンク切れを返す。
  * 読むだけでファイルは書き換えない。完全ローカル処理・ネットワーク送信なし。 */
 
-import { readFile, readdir, stat } from 'node:fs/promises';
+import { readGuarded, readdirGuarded, statGuarded, resolveGuarded } from './path-guard.mjs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 
 /* ==================== ここから検査コア ==================== */
@@ -947,14 +947,14 @@ const LANGS = ['ja', 'en'];
 
 // ディレクトリを辿って文書のファイルだけを集める（隠しフォルダー・node_modules は飛ばす）
 async function collectFiles(root, out, skipped) {
-  const st = await stat(root);
+  const st = await statGuarded(root);
   if (st.isFile()) {
     out.push({ abs: root, rel: root.split(sep).pop(), size: st.size, base: null });
     return;
   }
   if (!st.isDirectory()) return;
   const walk = async (dir) => {
-    const ents = await readdir(dir, { withFileTypes: true });
+    const ents = await readdirGuarded(dir, { withFileTypes: true });
     ents.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     for (const e of ents) {
       if (e.name[0] === '.' || e.name === 'node_modules') continue;
@@ -966,7 +966,7 @@ async function collectFiles(root, out, skipped) {
           skipped.count++;
           continue;
         }
-        out.push({ abs, rel, size: (await stat(abs)).size });
+        out.push({ abs, rel, size: (await statGuarded(abs)).size });
         if (out.length > LIMITS.files) throw new WikiDocLintError(`ファイルが多すぎます（${LIMITS.files}件まで）: ${root}`);
       }
     }
@@ -999,6 +999,10 @@ export async function wikiDocLintTool(opts = {}) {
     if (!list.length) throw new WikiDocLintError('paths が空です');
     const found = [];
     const sk = { count: 0 };
+    // 先に全件の許可を確かめる（1件でも許可外なら何も読まない）
+    for (const p of list) {
+      if (typeof p === 'string' && isAbsolute(p)) await resolveGuarded(p, 'read');
+    }
     for (const p of list) {
       if (typeof p !== 'string' || !isAbsolute(p)) throw new WikiDocLintError(`paths は絶対パスで指定してください: ${p}`);
       const before = found.length;
@@ -1019,7 +1023,7 @@ export async function wikiDocLintTool(opts = {}) {
       }
       total += f.size;
       if (total > LIMITS.totalBytes) throw new WikiDocLintError(`ファイルの合計が大きすぎます（${LIMITS.totalBytes / 1024 / 1024}MB まで）`);
-      const dec = decodeBytes(new Uint8Array(await readFile(f.abs)));
+      const dec = decodeBytes(new Uint8Array(await readGuarded(f.abs)));
       encodings[dec.encoding] = (encodings[dec.encoding] || 0) + 1;
       files.push({ path: f.rel, text: dec.text });
     }

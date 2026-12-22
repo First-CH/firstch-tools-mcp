@@ -5,7 +5,7 @@
  * Shift_JIS で表せない字は字ごとに Excel のセル番地と置き換え候補を返し、置き換えが決まっていなければ書き出さない。
  * 変換表は Node の TextDecoder('shift_jis')（full ICU）で組み立てる。完全ローカル処理・ネットワーク送信なし。 */
 
-import { readFile, stat } from 'node:fs/promises';
+import { readGuarded, statGuardedOrNull } from './path-guard.mjs';
 import path from 'node:path';
 import { writeOutput } from './fs-safe.mjs';
 
@@ -445,10 +445,10 @@ async function readInput(opts) {
   if (opts.text != null) return { bytes: new TextEncoder().encode(String(opts.text)), name: opts.fileName || 'data.csv', source: 'text' };
   if (opts.path) {
     if (!path.isAbsolute(opts.path)) throw new CsvMojibakeError('PATH_NOT_ABSOLUTE', 'path は絶対パスで渡してください');
-    const st = await stat(opts.path).catch(() => null);
+    const st = await statGuardedOrNull(opts.path);
     if (!st || !st.isFile()) throw new CsvMojibakeError('NOT_FOUND', 'ファイルが見つかりません: ' + opts.path);
     if (st.size > MAX_BYTES) throw new CsvMojibakeError('TOO_LARGE', '20MB を超えるファイルは読みません');
-    return { bytes: new Uint8Array(await readFile(opts.path)), name: path.basename(opts.path), source: 'path' };
+    return { bytes: new Uint8Array(await readGuarded(opts.path)), name: path.basename(opts.path), source: 'path' };
   }
   throw new CsvMojibakeError('NO_INPUT', 'base64・path・text のどれかを渡してください');
 }

@@ -3,7 +3,7 @@
 // 「変換コア」ブロックは site 側の site/html-escape/app.js と同一の実装。
 // 2箇所ルール: 片方を直したらもう片方も同じ内容で直す（site側が正本）。
 // 使っているのは String/RegExp だけなので、ブラウザ版のコードをそのまま持ってこられる。
-import { readFile } from 'node:fs/promises';
+import { readGuarded } from './path-guard.mjs';
 import { writeOutput } from './fs-safe.mjs';
 import { basename } from 'node:path';
 
@@ -271,7 +271,7 @@ export async function htmlEscape(opts = {}) {
     throw new HtmlEscapeError(`nonAscii は none / named / decimal / hex: ${opts.nonAscii}`);
   }
 
-  const input = hasText ? opts.text : await readFile(opts.path, 'utf8');
+  const input = hasText ? opts.text : await readGuarded(opts.path, 'utf8');
   const r = htmlEscapeConvert({ ...opts, mode, text: input });
 
   const result = {

@@ -9,6 +9,7 @@
 // faq_jsonld_generate / lines_process / dpi_calc / serp_check / css_layout_generate / wiki_doc_lint / fit_to_box / invoice_nebiki_check / reply_check / comfy_png_leak_scan / ai_vs_search) and returns the expected values — this catches
 // regressions where a handler throws but the tool is still listed correctly.
 // Exits non-zero on any failure.
+if (process.env.MARP_RUN_PDF !== '1' && !process.env.CI) process.env.MARP_SKIP_PDF = '1'; // Chrome を起動しない（キーチェーンのダイアログ対策）
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
@@ -228,6 +229,51 @@ try {
     const html = await readFile(marp.outputs.html, 'utf8');
     assert.ok(html.includes('<section id='), 'marp_render html has slide sections');
     await rm(marp.outputs.html, { force: true });
+  }
+
+  // パス境界: 許可フォルダの外（/etc）への書き込み・読み取りと、シェル起動ファイルへの書き込みは、
+  // stdio 経由でも拒否される（path-guard.mjs）。書き込みは検査で止まるので実際には何も作られない。
+  {
+    const { existsSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const denied = async (name, args, id) => {
+      const res = await request('tools/call', { name, arguments: args }, id);
+      const text = res.result?.content?.[0]?.text || res.error?.message || '';
+      assert.ok(res.result?.isError || res.error, `${name} should be rejected: ${JSON.stringify(res).slice(0, 300)}`);
+      assert.match(text, /EPATH_NOT_ALLOWED|拒否しました/, `${name} rejection message: ${text}`);
+      return text;
+    };
+    if (process.platform !== 'win32') {
+      const out = '/etc/firstch-e2e-must-not-exist.json';
+      const t1 = await denied('testdata_generate', { rows: 1, seed: 'e2e', fields: ['id'], format: 'json', outputPath: out, overwrite: true }, 9001);
+      assert.match(t1, /outside-allowed-dirs/);
+      assert.ok(!existsSync(out), 'testdata_generate must not create a file outside the allowed dirs');
+      await denied('json_to_yaml', { path: '/etc/hosts' }, 9002);
+      await denied('webp_convert', { paths: ['/etc/hosts'] }, 9003);
+      await denied('diff_check', { pathA: '/etc/hosts', b: 'x' }, 9005);
+      await denied('diff_check', { a: 'x', pathB: '/etc/hosts' }, 9006);
+      // 出力先は許可内（一時フォルダ）にして、読み取り側の検査だけで断られることを確かめる
+      await denied('marp_render', { inputPath: '/etc/hosts', formats: ['html'], outputPath: join(tmpdir(), 'firstch-e2e-marp-must-not-exist') }, 9007);
+      assert.ok(!existsSync(join(tmpdir(), 'firstch-e2e-marp-must-not-exist.html')), 'marp_render must not render an unreadable input');
+    }
+    await denied('lines_process', { text: 'a', outputPath: join(tmpdir(), '.zshrc'), overwrite: true }, 9004);
+    // marp_render: inputPath の場所を基準にした相対画像は、出力先が別の場所でも data URI になる
+    {
+      const { mkdtemp, writeFile, readFile, rm, mkdir } = await import('node:fs/promises');
+      const { PNG } = await import('pngjs');
+      const d = await mkdtemp(join(tmpdir(), 'firstch-e2e-marp-'));
+      try {
+        await writeFile(join(d, 'pic.png'), PNG.sync.write(Object.assign(new PNG({ width: 2, height: 2 }), { data: Buffer.alloc(16, 120) })));
+        await mkdir(join(d, 'sub'));
+        await writeFile(join(d, 'deck.md'), '# A\n\n![](pic.png)\n');
+        const r = await callTool('marp_render', { inputPath: join(d, 'deck.md'), outputPath: join(d, 'sub', 'out'), formats: ['html'] }, 9008);
+        const html = await readFile(r.outputs.html, 'utf8');
+        assert.match(html, /<img src="data:image\/png;base64,/, 'inputPath 基準の相対画像が data URI になる');
+        assert.match(html, /Content-Security-Policy/);
+      } finally {
+        await rm(d, { recursive: true, force: true });
+      }
+    }
   }
 
   // seed を固定すれば出力は完全に再現される（id列だけなら生成辞書に依存しない）

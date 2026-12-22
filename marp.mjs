@@ -17,13 +17,20 @@
 // - 組み込みテーマ（gaia/uncover）の CSS にある外部フォントの @import は取り除く
 // - PDF を作る Chrome は外部への通信を止めて起動する
 // allowRemote: true を渡したときだけ、Markdown が参照する外部の画像・CSS を読み込む。
+//
+// ローカルの画像（相対・絶対・file:）について: HTML には Content-Security-Policy を入れ、画像は data: だけにする
+// （Chrome が file:// の画像を勝手に読んで PDF へ埋め込まないため）。そのかわり、Markdown が参照するローカル画像は
+// 描画の前に path-guard を通して読み、data URI に置き換える。許可外（許可フォルダの外・秘密情報）の画像を
+// 参照していたら PathNotAllowedError で全体を断る。
 
-import { readFile, writeFile, rm } from 'node:fs/promises';
+import { readFile, writeFile, rm, mkdtemp } from 'node:fs/promises';
+import { resolveGuarded, readGuarded, statGuarded } from './path-guard.mjs';
+import { createHash, randomBytes } from 'node:crypto';
 import { writeOutput, defaultOutputDir, OutputExistsError } from './fs-safe.mjs';
 import { existsSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 import path from 'node:path';
 import os from 'node:os';
 import { Marp } from '@marp-team/marp-core';
@@ -42,6 +49,8 @@ async function firstchThemeCss() {
 // Chrome/Chromium を探す（env 優先 → プラットフォーム別の定番パス）。
 // 見つからなければ null（PDFはスキップする）。
 export function findChrome() {
+  // 試験用: MARP_SKIP_PDF=1 なら Chrome を探さない（PDF は pdf_skipped になり、Chrome を起動しない）
+  if (process.env.MARP_SKIP_PDF === '1') return null;
   const env = process.env.MARP_CHROME_PATH || process.env.CHROME_PATH;
   if (env && existsSync(env)) return env;
   const byPlatform = {
@@ -94,12 +103,141 @@ export function stripRemoteImports(css) {
   return { css: out, removed };
 }
 
-function buildHtmlDoc({ html, css, size, title }) {
+// ---------------------------------------------------------------------------
+// ローカル画像の data URI 化と CSP
+// ---------------------------------------------------------------------------
+
+const IMAGE_MIME = {
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
+  '.webp': 'image/webp', '.svg': 'image/svg+xml', '.avif': 'image/avif', '.bmp': 'image/bmp',
+};
+// 出力の膨張を防ぐ上限: 画像1枚・差し込む data URI の累計（同じ画像を何度参照しても毎回数える）・1つの参照先の置換回数
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_IMAGES_TOTAL_BYTES = 60 * 1024 * 1024;
+const MAX_REPLACEMENTS_PER_REF = 50;
+
+const decodeEntities = (s) =>
+  s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+
+// 参照文字列がローカルのファイルを指すなら、そのファイルのパスを返す（相対は baseDir 基準）。そうでなければ null
+function localPathOf(ref, baseDir) {
+  const r = decodeEntities(ref).trim();
+  if (!r || r.startsWith('#')) return null;
+  if (/^file:/i.test(r)) {
+    try {
+      return fileURLToPath(r);
+    } catch {
+      return null;
+    }
+  }
+  if (r.startsWith('//')) return null; // プロトコル相対（ネットワーク）
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(r) && !/^[a-zA-Z]:[\\/]/.test(r)) return null; // data: http: https: など
+  let p = r;
+  try {
+    p = decodeURIComponent(r);
+  } catch {
+    /* そのまま */
+  }
+  return path.isAbsolute(p) ? p : path.resolve(baseDir, p);
+}
+
+const shortRef = (r) => (String(r).length > 60 ? `${String(r).slice(0, 60)}…` : String(r));
+
+// html / css の中のローカル画像（<img src>・url(...)）を data URI へ。許可外なら PathNotAllowedError。
+// 存在しない・画像でない拡張子のものは触らず（CSP が止める）、unresolved に控える。
+async function inlineLocalImages(texts, baseDir) {
+  const cache = new Map();
+  const counts = new Map();
+  const unresolved = new Set();
+  let total = 0; // 差し込んだ data URI の累計バイト
+  const toDataUri = async (ref) => {
+    if (!cache.has(ref)) {
+      let uri = null;
+      const file = localPathOf(ref, baseDir);
+      if (file) {
+        const mime = IMAGE_MIME[path.extname(file).toLowerCase()];
+        if (!mime) {
+          unresolved.add(ref);
+        } else {
+          let st = null;
+          try {
+            // 読む前に、通常のファイルかとサイズを確かめる（FIFO・デバイス・巨大ファイルを読まない）
+            st = await statGuarded(file);
+          } catch (e) {
+            if (e && e.code === 'EPATH_NOT_ALLOWED') throw e;
+            unresolved.add(ref); // 無い・読めない
+          }
+          if (st) {
+            if (!st.isFile()) throw new Error(`画像として読めません（通常のファイルではありません）: ${path.basename(file)}`);
+            if (st.size > MAX_IMAGE_BYTES) throw new Error(`画像が大きすぎます（1枚 ${MAX_IMAGE_BYTES / 1024 / 1024}MB まで）: ${path.basename(file)}`);
+            const buf = await readGuarded(file);
+            if (buf.length > MAX_IMAGE_BYTES) throw new Error(`画像が大きすぎます（1枚 ${MAX_IMAGE_BYTES / 1024 / 1024}MB まで）: ${path.basename(file)}`);
+            uri = `data:${mime};base64,${buf.toString('base64')}`;
+          }
+        }
+      }
+      cache.set(ref, uri);
+    }
+    const uri = cache.get(ref);
+    if (uri) {
+      // 差し込むたびに数える（同じ画像を何百回も参照して出力を膨らませる入力を断る）
+      const n = (counts.get(ref) || 0) + 1;
+      counts.set(ref, n);
+      if (n > MAX_REPLACEMENTS_PER_REF) throw new Error(`同じ画像への参照が多すぎます（1つの参照先につき ${MAX_REPLACEMENTS_PER_REF} 回まで）: ${shortRef(ref)}`);
+      total += uri.length;
+      if (total > MAX_IMAGES_TOTAL_BYTES) throw new Error(`埋め込む画像の合計が大きすぎます（${MAX_IMAGES_TOTAL_BYTES / 1024 / 1024}MB まで）`);
+    }
+    return uri;
+  };
+  const replaceAsync = async (text, re, build) => {
+    const parts = [];
+    let last = 0;
+    for (const m of text.matchAll(re)) {
+      parts.push(text.slice(last, m.index));
+      parts.push(await build(m));
+      last = m.index + m[0].length;
+    }
+    parts.push(text.slice(last));
+    return parts.join('');
+  };
+  const out = [];
+  for (const text of texts) {
+    let t = await replaceAsync(text, /(<img\b[^>]*?\bsrc=)(")([^"]*)"/g, async (m) => {
+      const uri = await toDataUri(m[3]);
+      return uri ? `${m[1]}"${uri}"` : m[0];
+    });
+    t = await replaceAsync(t, /url\(\s*(?:&quot;|["'])?([^"')&\s][^"')]*?)(?:&quot;|["'])?\s*\)/g, async (m) => {
+      const uri = await toDataUri(m[1]);
+      return uri ? `url(${uri})` : m[0];
+    });
+    out.push(t);
+  }
+  return { texts: out, unresolved: [...unresolved] };
+}
+
+// CSP: 何も読み込まない（default-src 'none'・base-uri と form-action も禁止）。画像・フォントは data: だけ。インラインのスクリプトは
+// marp-core が付ける自動スケール用のもの（利用者の入力ではない）だけをハッシュで許す。
+export function buildCsp({ allowRemote = false, scriptHashes = [] } = {}) {
+  const remote = allowRemote ? ' https: http:' : '';
+  const script = scriptHashes.length ? `; script-src ${scriptHashes.map((h) => `'sha256-${h}'`).join(' ')}` : '';
+  return `default-src 'none'; base-uri 'none'; form-action 'none'; img-src data:${remote}; style-src 'unsafe-inline'${remote}; font-src data:${remote}${script}`;
+}
+
+function scriptHashesOf(html) {
+  const hashes = new Set();
+  for (const m of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) {
+    hashes.add(createHash('sha256').update(m[1]).digest('base64'));
+  }
+  return [...hashes];
+}
+
+function buildHtmlDoc({ html, css, size, title, csp }) {
   return `<!DOCTYPE html>
 <html lang="ja">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="${csp.replace(/"/g, '&quot;')}">
 <title>${escapeHtml(title)}</title>
 <style>
 ${css}
@@ -142,6 +280,9 @@ ${html}
 // MARP_CHROME_NO_SANDBOX=1 を設定して外す（サーバーが勝手に外さない）。
 export function chromeArgs({ htmlFile, pdfPath, userDataDir, allowRemote = false, env = process.env }) {
   const args = ['--headless', '--disable-gpu', '--no-pdf-header-footer'];
+  // PDF の印刷に鍵は要らない。OS のキーチェーン（macOS の「Chrome Safe Storage」など）へ触れさせない
+  // （触れると「キーチェーンが見つかりません」のダイアログが出る）。付けても害がないので両方付ける。
+  args.push('--use-mock-keychain', '--password-store=basic');
   if (env.MARP_CHROME_NO_SANDBOX === '1') args.push('--no-sandbox');
   if (!allowRemote) {
     // 外部への通信を止める（名前解決を全部失敗させ、IP直書きも届かないプロキシへ向ける）。
@@ -158,7 +299,8 @@ export function chromeArgs({ htmlFile, pdfPath, userDataDir, allowRemote = false
 }
 
 async function htmlToPdf(chrome, htmlFile, pdfPath, { allowRemote } = {}) {
-  const userDataDir = path.join(os.tmpdir(), `marp-chrome-${process.pid}-${Date.now()}`);
+  // 推測できない名前の専用フォルダ（0700）
+  const userDataDir = await mkdtemp(path.join(os.tmpdir(), 'marp-chrome-'));
   const args = chromeArgs({ htmlFile, pdfPath, userDataDir, allowRemote });
   try {
     await execFileP(chrome, args, { timeout: 60000, maxBuffer: 16 * 1024 * 1024 });
@@ -187,6 +329,7 @@ async function htmlToPdf(chrome, htmlFile, pdfPath, { allowRemote } = {}) {
  *   - title    {string}   HTML の <title>（既定 'Marp slides'・エスケープして入れる）
  *   - overwrite {boolean} 既存ファイルを上書きするか（既定 false＝同名があればエラー）
  *   - allowRemote {boolean} Markdown が参照する外部の画像・CSS を読むか（既定 false＝外へ通信しない）
+ *   - baseDir  {string}   相対パスの画像の基準フォルダ（既定は出力先と同じフォルダ。inputPath があればその場所）
  * @returns {Promise<object>} { theme, slides, size, outputs: {html?, pdf?}, pdf_skipped? }
  */
 export async function renderMarp(markdown, opts = {}) {
@@ -215,14 +358,20 @@ export async function renderMarp(markdown, opts = {}) {
   marp.themeSet.add(await firstchThemeCss());
   marp.themeSet.default = marp.themeSet.get(theme);
   const rendered = marp.render(markdown);
-  const html = rendered.html;
+  let html = rendered.html;
   let css = rendered.css;
   let removedImports = [];
   if (!allowRemote) ({ css, removed: removedImports } = stripRemoteImports(css));
 
+  // ローカル画像は、許可を確かめてから data URI にして埋め込む（許可外なら全体を断る）
+  const baseDir = opts.baseDir ? path.resolve(opts.baseDir) : opts.outputPath ? path.dirname(path.resolve(base)) : process.cwd();
+  const inlined = await inlineLocalImages([html, css], baseDir);
+  [html, css] = inlined.texts;
+
   const slides = (html.match(/<section id=/g) || []).length;
   const size = slideSize(html, css);
-  const doc = buildHtmlDoc({ html, css, size, title });
+  const csp = buildCsp({ allowRemote, scriptHashes: scriptHashesOf(html) });
+  const doc = buildHtmlDoc({ html, css, size, title, csp });
 
   const outputs = {};
   const wantHtml = formats.includes('html');
@@ -230,7 +379,14 @@ export async function renderMarp(markdown, opts = {}) {
 
   let htmlForPrint;
   // PDF は Chrome が書くので、上書きの確認を先に済ませる
-  if (wantPdf && !overwrite && existsSync(`${base}.pdf`)) throw new OutputExistsError(`${base}.pdf`);
+  // Chrome は writeOutput を通らずに書くので、PDF の出力先もここで検査し、検査した実体のパスへ書かせる
+  let pdfTarget;
+  if (wantPdf) {
+    pdfTarget = await resolveGuarded(`${base}.pdf`, 'write');
+    if (!overwrite && existsSync(pdfTarget)) throw new OutputExistsError(`${base}.pdf`);
+  }
+  // html も先に検査する（html の書き込みが済んでから pdf だけ拒否される、という中途半端な状態を作らない）
+  if (wantHtml) await resolveGuarded(`${base}.html`, 'write');
   if (wantHtml) {
     outputs.html = `${base}.html`;
     await writeOutput(outputs.html, doc, { overwrite });
@@ -239,10 +395,13 @@ export async function renderMarp(markdown, opts = {}) {
 
   const result = { theme, slides, size, outputs };
   if (removedImports.length) result.removed_remote_imports = removedImports;
+  if (inlined.unresolved.length) result.unresolved_local_images = inlined.unresolved;
 
   if (wantPdf) {
     const chrome = findChrome();
-    if (!chrome) {
+    if (!chrome && process.env.MARP_SKIP_PDF === '1') {
+      result.pdf_skipped = 'PDF出力は環境変数 MARP_SKIP_PDF=1 で無効にされています（Chrome は探していません）。';
+    } else if (!chrome) {
       result.pdf_skipped =
         'PDF出力にはローカルの Chrome/Chromium が必要ですが見つかりませんでした。' +
         '環境変数 MARP_CHROME_PATH で実行ファイルを指定できます。' +
@@ -250,19 +409,22 @@ export async function renderMarp(markdown, opts = {}) {
     } else {
       // html を出力しない場合は印刷用の一時HTMLを使う
       let tempHtml;
+      let tempDir;
       if (!htmlForPrint) {
-        tempHtml = path.join(os.tmpdir(), `marp-print-${process.pid}-${Date.now()}.html`);
-        await writeFile(tempHtml, doc);
+        // 推測できない名前の専用フォルダ（0700）に、既存ファイルを開かない 'wx' で書く
+        tempDir = await mkdtemp(path.join(os.tmpdir(), 'marp-print-'));
+        tempHtml = path.join(tempDir, `${randomBytes(8).toString('hex')}.html`);
+        await writeFile(tempHtml, doc, { flag: 'wx', mode: 0o600 });
         htmlForPrint = tempHtml;
       }
       try {
         outputs.pdf = `${base}.pdf`;
-        await htmlToPdf(chrome, htmlForPrint, outputs.pdf, { allowRemote });
+        await htmlToPdf(chrome, htmlForPrint, pdfTarget, { allowRemote });
       } catch (e) {
         delete outputs.pdf;
         result.pdf_skipped = `PDF生成に失敗しました: ${String(e.message || e)}`;
       } finally {
-        if (tempHtml) await rm(tempHtml, { force: true }).catch(() => {});
+        if (tempDir) await rm(tempDir, { recursive: true, force: true }).catch(() => {});
       }
     }
   }

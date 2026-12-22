@@ -8,7 +8,7 @@
  * prompt ならノードID・class_type・inputs の名前、workflow だけならノードIDと widgets_values の何番目かを返す。値は先頭4字だけを残して伏せ、元の値は返さない。
  * キーが有効かどうかは確かめない。完全ローカル処理・ネットワーク送信なし。 */
 
-import { readFile, stat } from 'node:fs/promises';
+import { readGuarded, statGuardedOrNull } from './path-guard.mjs';
 import path from 'node:path';
 import { writeOutput } from './fs-safe.mjs';
 
@@ -436,10 +436,10 @@ export async function comfyPngLeakTool(opts = {}) {
   let bytes = null, size = 0, source;
   if (opts.path) {
     if (!path.isAbsolute(opts.path)) throw new ComfyPngLeakError('PATH_NOT_ABSOLUTE', 'path must be an absolute path');
-    const st = await stat(opts.path).catch(() => null);
+    const st = await statGuardedOrNull(opts.path);
     if (!st || !st.isFile()) throw new ComfyPngLeakError('NOT_FOUND', 'file not found: ' + opts.path);
     size = st.size; source = 'path';
-    if (size <= MAX_BYTES) bytes = new Uint8Array(await readFile(opts.path));
+    if (size <= MAX_BYTES) bytes = new Uint8Array(await readGuarded(opts.path));
   } else if (opts.base64) {
     const b64 = String(opts.base64).replace(/^data:[^,]*,/, '').replace(/\s+/g, '');
     if (!/^[A-Za-z0-9+/_-]*={0,2}$/.test(b64)) throw new ComfyPngLeakError('INVALID_BASE64', 'base64 is not valid');

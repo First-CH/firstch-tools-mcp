@@ -4,7 +4,7 @@
 // 2箇所ルール: 片方を直したらもう片方も同じ内容で直す（site側が正本）。
 // 使っているのは String / RegExp / Object だけなので、ブラウザ版のコードをそのまま持ってこられる
 // （YAMLの解析・生成も自前実装で、js-yaml 等の外部ライブラリには依存しない）。
-import { readFile } from 'node:fs/promises';
+import { readGuarded } from './path-guard.mjs';
 import { writeOutput } from './fs-safe.mjs';
 import { basename } from 'node:path';
 
@@ -1581,7 +1581,7 @@ async function convert(direction, opts) {
     throw new JsonYamlError(`nullStyle は null / tilde / empty: ${o.nullStyle}`);
   }
 
-  const input = hasText ? o.text : await readFile(o.path, 'utf8');
+  const input = hasText ? o.text : await readGuarded(o.path, 'utf8');
   const r = jyConvert({ ...o, direction, text: input });
 
   if (!r.ok) {

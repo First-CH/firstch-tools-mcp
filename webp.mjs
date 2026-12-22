@@ -6,6 +6,7 @@
 
 import { readFile } from 'node:fs/promises';
 import { writeOutput } from './fs-safe.mjs';
+import { readGuarded, resolveGuarded } from './path-guard.mjs';
 import path from 'node:path';
 import { PNG } from 'pngjs';
 import jpeg from 'jpeg-js';
@@ -50,7 +51,7 @@ export async function convertToWebp(input, opts = {}) {
   const encoder = await ensureEncoder();
   const quality = opts.quality ?? 80;
   const output = opts.output || input.replace(/\.[^.]+$/, '') + '.webp';
-  const buf = await readFile(input);
+  const buf = await readGuarded(input);
   const image = decodeImage(buf, path.basename(input));
   const result = encoder.encode(image.data, image.width, image.height, { ...defaultOptions, quality });
   if (!result) throw new Error(`${path.basename(input)}: エンコードに失敗しました`);
@@ -66,4 +67,34 @@ export async function convertToWebp(input, opts = {}) {
     bytesOut,
     saving: `${(100 - (bytesOut / buf.length) * 100).toFixed(1)}%`,
   };
+}
+
+/**
+ * 複数ファイルをWebPへ変換する（MCPツール webp_convert の本体）。
+ * 先に全件の入力（読み取り）と出力（書き込み）を path-guard で検査し、1件でも許可外なら
+ * 何も変換せず PathNotAllowedError で全体を止める。変換そのものの失敗（形式違いなど）は1件ごとに results へ入れる。
+ * @param {string[]} paths  入力ファイルの絶対パス
+ * @param {object} opts     { quality?, outputDir?: 出力先フォルダ, overwrite? }
+ */
+export async function convertPathsToWebp(paths, opts = {}) {
+  const plan = paths.map((p) => ({
+    input: p,
+    output: opts.outputDir
+      ? path.join(opts.outputDir, path.basename(p).replace(/\.[^.]+$/, '') + '.webp')
+      : p.replace(/\.[^.]+$/, '') + '.webp',
+  }));
+  for (const { input, output } of plan) {
+    await resolveGuarded(input, 'read');
+    await resolveGuarded(output, 'write');
+  }
+  const results = [];
+  for (const { input, output } of plan) {
+    try {
+      results.push(await convertToWebp(input, { quality: opts.quality, output, overwrite: opts.overwrite }));
+    } catch (e) {
+      if (e && e.code === 'EPATH_NOT_ALLOWED') throw e;
+      results.push({ input, error: String(e.message || e) });
+    }
+  }
+  return { converted: results.filter((r) => !r.error).length, results };
 }

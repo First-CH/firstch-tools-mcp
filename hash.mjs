@@ -8,8 +8,7 @@
 // site 側と同じ挙動にする。片方を直したらもう片方も直す（site側が正本）。
 // どちらの実装も test.mjs / ブラウザ側の検証で RFC の既知テストベクタと突き合わせている。
 import { createHash } from 'node:crypto';
-import { readFile, stat } from 'node:fs/promises';
-import { createReadStream } from 'node:fs';
+import { readGuarded, statGuarded, createReadStreamGuarded } from './path-guard.mjs';
 import { basename } from 'node:path';
 
 export class HashError extends Error {}
@@ -107,10 +106,10 @@ export function hashBuffer(buf, algos = DEFAULT_ALGOS) {
  * @param {string[]} algos
  * @returns {Promise<Object<string, Buffer>>}
  */
-export function hashFileStream(path, algos = DEFAULT_ALGOS) {
+export async function hashFileStream(path, algos = DEFAULT_ALGOS) {
+  const stream = await createReadStreamGuarded(path); // 許可フォルダの外・秘密情報は PathNotAllowedError
   return new Promise((resolve, reject) => {
     const hashes = algos.map((algo) => [algo, createHash(NODE_NAME[algo])]);
-    const stream = createReadStream(path);
     stream.on('error', reject);
     stream.on('data', (chunk) => {
       for (const [, h] of hashes) h.update(chunk);
@@ -162,13 +161,13 @@ export async function hashGenerate(opts = {}) {
     digests = hashBuffer(buf, list);
     source = { type: 'text', bytes: size, newline, bom: Boolean(opts.bom), encoding: 'utf-8' };
   } else {
-    const info = await stat(opts.path);
+    const info = await statGuarded(opts.path);
     if (!info.isFile()) throw new HashError(`ファイルではありません: ${opts.path}`);
     size = info.size;
     // 大きなファイルは1パスのストリームで流す（全体をメモリへ載せない）
     digests = size > STREAM_THRESHOLD
       ? await hashFileStream(opts.path, list)
-      : hashBuffer(await readFile(opts.path), list);
+      : hashBuffer(await readGuarded(opts.path), list);
     source = { type: 'file', path: opts.path, name: basename(opts.path), bytes: size };
   }
 
