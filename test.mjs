@@ -6119,7 +6119,9 @@ console.log('all tests passed');
   const { convertPathsToWebp } = await import('./webp.mjs');
   const { PNG } = await import('pngjs');
 
-  const base = await realpath(await mkdtemp(pj(os.tmpdir(), 'firstch-pathguard-')));
+  // 試験用の作業場所は、本物のホームの下（隠しフォルダでない）に作る。os.tmpdir() の下に作ると、Linux では
+  // /tmp・/var/tmp が既定で許可されるため、「許可外」の試験（outside）が許可内になってしまう。後で必ず消す。
+  const base = await realpath(await mkdtemp(pj(os.homedir(), 'pgtest-outside-')));
   const home = pj(base, 'home');
   const tmp = pj(base, 'tmp');
   const cwd = pj(base, 'cwd');
