@@ -7,7 +7,7 @@
  * GA4「トラフィック獲得」（セッションのデフォルト チャネル グループ）の CSV を読み、Google が分類した AI Assistant と
  * Organic Search、それ以外の合計を、エンゲージメント率・平均エンゲージメント時間・キーイベント率（キーイベント÷セッション）で並べる。
  * 総計行は足さず突き合わせにだけ使う。外部の調査値・独自の AI サービスの一覧は使わない。完全ローカル処理・ネットワーク送信なし。 */
-import { readFile, stat } from 'node:fs/promises';
+import { readGuarded, statGuardedOrNull } from './path-guard.mjs';
 import path from 'node:path';
 
 // ===== ここからコア =====
@@ -358,10 +358,10 @@ export async function aiVsSearchTool(opts = {}) {
   if (typeof opts.csv === 'string' && opts.csv.trim()) text = opts.csv;
   else if (opts.path) {
     if (!path.isAbsolute(opts.path)) throw new AiVsSearchError('PATH_NOT_ABSOLUTE', 'path must be an absolute path');
-    const st = await stat(opts.path).catch(() => null);
+    const st = await statGuardedOrNull(opts.path);
     if (!st || !st.isFile()) throw new AiVsSearchError('NOT_FOUND', 'file not found: ' + opts.path);
     if (st.size > MAX_CSV_CHARS * 4) throw new AiVsSearchError('TOO_LARGE', 'CSV file is too large');
-    const buf = await readFile(opts.path);
+    const buf = await readGuarded(opts.path);
     // GA4 の CSV は UTF-8。Excel で保存し直したものは UTF-16・Shift_JIS のことがあるので読み替える（サイト側の app.js と同じ順）
     if (buf[0] === 0xff && buf[1] === 0xfe) text = new TextDecoder('utf-16le').decode(buf);
     else { try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { text = new TextDecoder('shift_jis').decode(buf); } }

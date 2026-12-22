@@ -230,6 +230,29 @@ try {
     await rm(marp.outputs.html, { force: true });
   }
 
+  // パス境界: 許可フォルダの外（/etc）への書き込み・読み取りと、シェル起動ファイルへの書き込みは、
+  // stdio 経由でも拒否される（path-guard.mjs）。書き込みは検査で止まるので実際には何も作られない。
+  {
+    const { existsSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const denied = async (name, args, id) => {
+      const res = await request('tools/call', { name, arguments: args }, id);
+      const text = res.result?.content?.[0]?.text || res.error?.message || '';
+      assert.ok(res.result?.isError || res.error, `${name} should be rejected: ${JSON.stringify(res).slice(0, 300)}`);
+      assert.match(text, /EPATH_NOT_ALLOWED|拒否しました/, `${name} rejection message: ${text}`);
+      return text;
+    };
+    if (process.platform !== 'win32') {
+      const out = '/etc/firstch-e2e-must-not-exist.json';
+      const t1 = await denied('testdata_generate', { rows: 1, seed: 'e2e', fields: ['id'], format: 'json', outputPath: out, overwrite: true }, 9001);
+      assert.match(t1, /outside-allowed-dirs/);
+      assert.ok(!existsSync(out), 'testdata_generate must not create a file outside the allowed dirs');
+      await denied('json_to_yaml', { path: '/etc/hosts' }, 9002);
+      await denied('webp_convert', { paths: ['/etc/hosts'] }, 9003);
+    }
+    await denied('lines_process', { text: 'a', outputPath: join(tmpdir(), '.zshrc'), overwrite: true }, 9004);
+  }
+
   // seed を固定すれば出力は完全に再現される（id列だけなら生成辞書に依存しない）
   const td = await callTool('testdata_generate', { rows: 2, seed: 'e2e', fields: ['id'], format: 'csv' }, 6);
   assert.equal(td.text, 'id\n1\n2\n', `testdata_generate text mismatch: ${JSON.stringify(td)}`);

@@ -21,7 +21,7 @@ Last updated: 2026-10-21
 
 ## Files on your machine
 
-- Tools read only the file paths you pass to them.
+- Tools read only the file paths you pass to them, and only inside the folders they are allowed to use: by default your home directory, the OS temp directory and the working directory, or exactly the folders you list in `FIRSTCH_TOOLS_MCP_ALLOWED_DIRS`. Secret locations (`~/.ssh`, `~/.aws`, `.env*`, private keys, …) are refused for reading and writing, and shell start-up files and similar auto-run files are refused for writing, in both modes. See the README ("File access boundary").
 - Tools that take `outputPath`/`outputDir`, plus `webp_convert` and `marp_render`, write result files to the path you choose or, for `marp_render` without a path, to `<OS temp dir>/firstch-tools-mcp/`. They never overwrite an existing file unless you pass `overwrite: true`. The server does not delete these files; they are yours to keep or remove.
 - If you set the `FIRSTCH_TOOLS_USAGE_LOG` environment variable, each tool call appends one line (timestamp, tool name and the fixed value `mcp`) to the local file you choose. Inputs are not recorded and the file is never transmitted. If you do not set it, nothing is written.
 

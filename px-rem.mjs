@@ -3,7 +3,7 @@
 // 「変換コア」ブロックは site 側の site/px-rem/app.js と同一の実装。
 // 2箇所ルール: 片方を直したらもう片方も同じ内容で直す（site側が正本）。
 // 使っているのは Number/String/RegExp だけなので、ブラウザ版のコードをそのまま持ってこられる。
-import { readFile } from 'node:fs/promises';
+import { readGuarded } from './path-guard.mjs';
 import { writeOutput } from './fs-safe.mjs';
 import { basename } from 'node:path';
 
@@ -394,7 +394,7 @@ export async function pxRemConvert(opts = {}) {
       throw new PxRemError(`direction は px2rem / px2em / rem2px / em2px のいずれか: ${opts.direction}`);
     }
     const dir = PR_CSS_DIRECTIONS[direction];
-    const input = hasCss ? opts.css : await readFile(opts.path, 'utf8');
+    const input = hasCss ? opts.css : await readGuarded(opts.path, 'utf8');
     const minPx = opts.minPx === undefined || opts.minPx === null ? 2 : Number(opts.minPx);
     const r = prConvertCss(input, {
       direction,

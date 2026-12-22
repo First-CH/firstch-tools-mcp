@@ -3,7 +3,7 @@
 // 「変換コア」ブロックは site 側の site/case/app.js と同一の実装。
 // 2箇所ルール: 片方を直したらもう片方も同じ内容で直す（site側が正本）。
 // 使っているのは String/RegExp だけなので、ブラウザ版のコードをそのまま持ってこられる。
-import { readFile } from 'node:fs/promises';
+import { readGuarded } from './path-guard.mjs';
 import { writeOutput } from './fs-safe.mjs';
 import { basename } from 'node:path';
 
@@ -334,7 +334,7 @@ export async function caseConvertTool(opts = {}) {
   const hasText = typeof opts.text === 'string';
   if (hasText === Boolean(opts.path)) throw new CaseConvertError('text か path のどちらか一方を渡してください');
 
-  const input = hasText ? opts.text : await readFile(opts.path, 'utf8');
+  const input = hasText ? opts.text : await readGuarded(opts.path, 'utf8');
   const r = caseConvert({
     text: input,
     format,

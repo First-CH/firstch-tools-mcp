@@ -6099,3 +6099,299 @@ console.log('all tests passed');
   console.log('shift_to_ics ok');
 }
 
+
+// ==================== path-guard（パス境界の検査） ====================
+// 一時フォルダだけを使う。HOME・TMPDIR・cwd を一時フォルダへ差し替えるので、実際のホームの秘密には触れない。
+{
+  const { mkdtemp, mkdir, writeFile: pgWrite, readFile: pgRead, symlink, realpath, rm: pgRm } = await import('node:fs/promises');
+  const { existsSync: pgExists } = await import('node:fs');
+  const os = await import('node:os');
+  const { join: pj, delimiter } = await import('node:path');
+  const {
+    resolveGuarded, readGuarded, statGuarded, statGuardedOrNull, readdirGuarded, createReadStreamGuarded,
+    PathNotAllowedError, ALLOWED_DIRS_ENV,
+  } = await import('./path-guard.mjs');
+  const { writeOutput, defaultOutputDir } = await import('./fs-safe.mjs');
+  const { convertPathsToWebp } = await import('./webp.mjs');
+  const { PNG } = await import('pngjs');
+
+  const base = await realpath(await mkdtemp(pj(os.tmpdir(), 'firstch-pathguard-')));
+  const home = pj(base, 'home');
+  const tmp = pj(base, 'tmp');
+  const cwd = pj(base, 'cwd');
+  const outside = pj(base, 'outside'); // 既定モードの3か所（home / tmp / cwd）のどれでもない
+  const proj = pj(base, 'proj'); // 厳格モードで許可する作業フォルダ
+  for (const d of [home, tmp, cwd, outside, proj, pj(home, '.ssh'), pj(home, '.config', 'myproj'), pj(home, '.git-test')]) {
+    await mkdir(d, { recursive: true });
+  }
+  await pgWrite(pj(outside, 'secret.txt'), 'TOP-SECRET');
+  await pgWrite(pj(home, '.zshrc'), 'ORIGINAL-ZSHRC');
+  await pgWrite(pj(home, '.ssh', 'authorized_keys'), 'ORIGINAL-KEYS');
+  await pgWrite(pj(home, '.env'), 'API_KEY=xxx');
+
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP, ALLOWED: process.env[ALLOWED_DIRS_ENV], cwd: process.cwd() };
+  const setEnv = (k, v) => { if (v === undefined) delete process.env[k]; else process.env[k] = v; };
+  const useDefault = () => setEnv(ALLOWED_DIRS_ENV, undefined);
+  const useStrict = (...dirs) => setEnv(ALLOWED_DIRS_ENV, dirs.join(delimiter));
+  process.env.HOME = home; process.env.USERPROFILE = home; process.env.TMPDIR = tmp; process.env.TMP = tmp; process.env.TEMP = tmp;
+  process.chdir(cwd);
+
+  const denied = (rule) => (e) => e instanceof PathNotAllowedError && e.code === 'EPATH_NOT_ALLOWED' && (rule === undefined || e.rule === rule);
+  const rejectsGuard = (fn, rule) => assert.rejects(fn, denied(rule));
+
+  try {
+    assert.equal(os.homedir(), home, 'HOME の差し替えが効いている（試験の前提）');
+    assert.equal(os.tmpdir(), tmp, 'TMPDIR の差し替えが効いている（試験の前提）');
+
+    // ---- (a) 許可外の絶対パス：読み・書きとも拒否（既定モード） ----
+    useDefault();
+    await rejectsGuard(() => readGuarded(pj(outside, 'secret.txt'), 'utf8'), 'outside-allowed-dirs');
+    await rejectsGuard(() => writeOutput(pj(outside, 'new.txt'), 'x'), 'outside-allowed-dirs');
+    await rejectsGuard(() => statGuarded(pj(outside, 'secret.txt')), 'outside-allowed-dirs');
+    assert.ok(!pgExists(pj(outside, 'new.txt')));
+    await assert.rejects(() => statGuardedOrNull(pj(outside, 'secret.txt')), denied('outside-allowed-dirs'), 'stat の拒否は null に化けない');
+    assert.equal(await statGuardedOrNull(pj(home, 'no-such-file')), null, '存在しないだけなら null');
+    if (process.platform !== 'win32') {
+      await rejectsGuard(() => readGuarded('/etc/hosts', 'utf8'), 'outside-allowed-dirs');
+      await rejectsGuard(() => writeOutput('/etc/firstch-guard-test.txt', 'x', { overwrite: true }), 'outside-allowed-dirs');
+      await rejectsGuard(() => readGuarded('/', 'utf8'), 'outside-allowed-dirs');
+      // 拒否の文面: 規則名と許可の仕方を示し、許可ルートの一覧は出さない。入力パスは先頭だけ
+      const e = await readGuarded('/etc/hosts', 'utf8').catch((x) => x);
+      assert.match(e.message, /outside-allowed-dirs/);
+      assert.match(e.message, /FIRSTCH_TOOLS_MCP_ALLOWED_DIRS/);
+      assert.ok(!e.message.includes(home) && !e.message.includes(cwd) && !e.message.includes(base), '許可ルートの場所を文面に出さない');
+      const long = await readGuarded('/etc/' + 'a'.repeat(200), 'utf8').catch((x) => x);
+      assert.ok(long.message.length < 600 && long.message.includes('…'), '長い入力パスは先頭だけ');
+    }
+    // NUL・空文字・文字列でない値
+    await rejectsGuard(() => readGuarded(pj(home, 'a\0b'), 'utf8'), 'invalid-path');
+    await rejectsGuard(() => readGuarded('', 'utf8'), 'invalid-path');
+    await rejectsGuard(() => readGuarded(undefined, 'utf8'), 'invalid-path');
+
+    // ---- (b) `..` での脱出 ----
+    await rejectsGuard(() => readGuarded(pj(home, '..', 'outside', 'secret.txt'), 'utf8'), 'outside-allowed-dirs');
+    await rejectsGuard(() => writeOutput(pj(cwd, '..', 'outside', 'new.txt'), 'x'), 'outside-allowed-dirs');
+    await rejectsGuard(() => readGuarded('../outside/secret.txt', 'utf8'), 'outside-allowed-dirs'); // 相対パスは cwd 基準で解決して検査
+    assert.equal(await readGuarded('../cwd/../home/notes-none.txt', 'utf8').catch((x) => x.code), 'ENOENT', '許可内に戻る相対パスは通る（ファイルが無いだけ）');
+
+    // ---- (c) 許可フォルダの中から外へ向くシンボリックリンク ----
+    if (process.platform !== 'win32') {
+      await symlink(outside, pj(home, 'link-dir'));
+      await symlink(pj(outside, 'secret.txt'), pj(home, 'link-file.txt'));
+      await rejectsGuard(() => readGuarded(pj(home, 'link-dir', 'secret.txt'), 'utf8'), 'outside-allowed-dirs');
+      await rejectsGuard(() => readGuarded(pj(home, 'link-file.txt'), 'utf8'), 'outside-allowed-dirs');
+      await rejectsGuard(() => writeOutput(pj(home, 'link-dir', 'new.txt'), 'x'), 'outside-allowed-dirs');
+      await rejectsGuard(() => writeOutput(pj(home, 'link-file.txt'), 'OVERWRITTEN', { overwrite: true }), 'outside-allowed-dirs');
+      assert.equal(await pgRead(pj(outside, 'secret.txt'), 'utf8'), 'TOP-SECRET', 'リンク経由で外のファイルが書き換わっていない');
+      assert.ok(!pgExists(pj(outside, 'new.txt')));
+
+      // ---- (d) まだ無い出力先が、外へ向くリンクの親の下にある ----
+      await rejectsGuard(() => writeOutput(pj(home, 'link-dir', 'sub', 'deep', 'new.txt'), 'x', { overwrite: true }), 'outside-allowed-dirs');
+      await rejectsGuard(() => resolveGuarded(pj(home, 'link-dir', 'sub', 'deep', 'new.txt'), 'write'), 'outside-allowed-dirs');
+      // リンク先が無いリンクは、書き込みでリンク先を作らせうるので拒否
+      await symlink(pj(outside, 'not-yet.txt'), pj(home, 'dangling.txt'));
+      await rejectsGuard(() => writeOutput(pj(home, 'dangling.txt'), 'x', { overwrite: true }), 'dangling-symlink');
+      assert.ok(!pgExists(pj(outside, 'not-yet.txt')));
+      // `link/..` は字面で畳んだ先（home/trick.txt）へ書く。OS 流に外の親（base/trick.txt）へは書かない
+      await writeOutput(pj(home, 'link-dir', '..', 'trick.txt'), 'x');
+      assert.ok(pgExists(pj(home, 'trick.txt')) && !pgExists(pj(base, 'trick.txt')));
+      // 許可内どうしのリンクは通る
+      await mkdir(pj(home, 'real-dir'), { recursive: true });
+      await symlink(pj(home, 'real-dir'), pj(home, 'inner-link'));
+      await writeOutput(pj(home, 'inner-link', 'ok.txt'), 'ok');
+      assert.equal(await pgRead(pj(home, 'real-dir', 'ok.txt'), 'utf8'), 'ok');
+    }
+
+    // ---- (f) 既定モード：ホーム・一時フォルダ・cwd の中は通る ----
+    await writeOutput(pj(home, 'notes.txt'), 'home');
+    await writeOutput(pj(tmp, 'tmp.txt'), 'tmp');
+    await writeOutput(pj(cwd, 'cwd.txt'), 'cwd');
+    assert.equal(await readGuarded(pj(home, 'notes.txt'), 'utf8'), 'home');
+    assert.equal(await readGuarded(pj(tmp, 'tmp.txt'), 'utf8'), 'tmp');
+    assert.equal((await readGuarded('cwd.txt')).toString(), 'cwd', 'cwd 基準の相対パス');
+    assert.ok((await statGuarded(pj(home, 'notes.txt'))).isFile());
+    assert.ok((await readdirGuarded(home)).includes('notes.txt'));
+    {
+      const st = await createReadStreamGuarded(pj(home, 'notes.txt'));
+      let got = '';
+      for await (const c of st) got += c;
+      assert.equal(got, 'home');
+    }
+    assert.equal(await defaultOutputDir(), pj(tmp, 'firstch-tools-mcp'));
+    await writeOutput(pj(await defaultOutputDir(), 'x.txt'), 'default-out');
+    // まだ無いフォルダの下は、書き込み側の ENOENT（検査は通る）
+    await assert.rejects(() => writeOutput(pj(home, 'no-dir', 'x.txt'), 'x'), (e) => e.code === 'ENOENT');
+    // 上書きの既定は従来どおり（同名があればエラー）
+    await assert.rejects(() => writeOutput(pj(home, 'notes.txt'), 'again'), /overwrite: true/);
+    await writeOutput(pj(home, 'notes.txt'), 'again', { overwrite: true });
+    assert.equal(await pgRead(pj(home, 'notes.txt'), 'utf8'), 'again');
+
+    // ---- (e) 厳格モード：列挙したフォルダの中だけ ----
+    useStrict(proj);
+    await writeOutput(pj(proj, 'ok.txt'), 'proj');
+    assert.equal(await readGuarded(pj(proj, 'ok.txt'), 'utf8'), 'proj');
+    await rejectsGuard(() => readGuarded(pj(home, 'notes.txt'), 'utf8'), 'outside-allowed-dirs'); // 既定で通ったホームも通らない
+    await rejectsGuard(() => writeOutput(pj(tmp, 'tmp2.txt'), 'x'), 'outside-allowed-dirs');
+    await rejectsGuard(() => readGuarded(pj(cwd, 'cwd.txt'), 'utf8'), 'outside-allowed-dirs');
+    await rejectsGuard(() => readGuarded(pj(proj, '..', 'outside', 'secret.txt'), 'utf8'), 'outside-allowed-dirs');
+    await writeOutput(pj(await defaultOutputDir(), 'strict-default-out.txt'), 'x'); // 出力先を省略したときの置き場は常に許可
+    {
+      const e = await readGuarded(pj(outside, 'x'), 'utf8').catch((x) => x);
+      assert.match(e.message, /FIRSTCH_TOOLS_MCP_ALLOWED_DIRS/);
+      assert.ok(!e.message.includes(proj), '厳格モードでも許可ルートの一覧は出さない');
+    }
+    // 複数（パス区切り）・~ の展開・存在しないフォルダは無視（全部無効でも全許可にはならない）
+    useStrict(outside, proj);
+    assert.equal(await readGuarded(pj(outside, 'secret.txt'), 'utf8'), 'TOP-SECRET');
+    useStrict(pj(base, 'no-such-dir'));
+    await rejectsGuard(() => readGuarded(pj(home, 'notes.txt'), 'utf8'), 'outside-allowed-dirs');
+    useStrict('~');
+    assert.equal(await readGuarded(pj(home, 'notes.txt'), 'utf8'), 'again');
+    setEnv(ALLOWED_DIRS_ENV, '  '); // 空は未設定と同じ（既定モード）
+    assert.equal(await readGuarded(pj(home, 'notes.txt'), 'utf8'), 'again');
+    // 厳格モードのシンボリックリンク：許可ルート側がリンクでも実体で比べる
+    if (process.platform !== 'win32') {
+      await symlink(proj, pj(base, 'proj-link'));
+      useStrict(pj(base, 'proj-link'));
+      assert.equal(await readGuarded(pj(proj, 'ok.txt'), 'utf8'), 'proj');
+      await symlink(outside, pj(proj, 'escape'));
+      await rejectsGuard(() => readGuarded(pj(proj, 'escape', 'secret.txt'), 'utf8'), 'outside-allowed-dirs');
+      await rejectsGuard(() => writeOutput(pj(proj, 'escape', 'new.txt'), 'x'), 'outside-allowed-dirs');
+    }
+
+    // ---- (g) 常に拒否（既定モードでも厳格モードでも） ----
+    const homeRoots = [undefined, home]; // undefined = 既定モード、home = 厳格モード（ホームを明示許可）
+    for (const root of homeRoots) {
+      if (root === undefined) useDefault(); else useStrict(root);
+      // 秘密のフォルダ（読み書きとも）
+      await rejectsGuard(() => readGuarded(pj(home, '.ssh', 'authorized_keys'), 'utf8'), 'secret-dir');
+      await rejectsGuard(() => writeOutput(pj(home, '.ssh', 'authorized_keys'), 'ssh-rsa AAAA', { overwrite: true }), 'secret-dir');
+      await rejectsGuard(() => writeOutput(pj(home, '.ssh', 'new_file'), 'x'), 'secret-dir');
+      for (const d of ['.aws', '.gnupg', '.kube', '.docker', '.config']) {
+        await rejectsGuard(() => readGuarded(pj(home, d, 'credentials'), 'utf8'), 'secret-dir');
+        await rejectsGuard(() => writeOutput(pj(home, d, 'x.txt'), 'x'), 'secret-dir');
+      }
+      // 名前による拒否（場所を問わない）
+      for (const n of ['.env', '.env.local', '.envrc', '.npmrc', '.netrc', '.git-credentials', 'id_rsa', 'id_rsa.pub', 'id_ed25519', 'id_ecdsa', 'server.pem', 'tls.key', 'cert.p12', '.bash_history']) {
+        await rejectsGuard(() => readGuarded(pj(home, n), 'utf8'), 'secret-name');
+        await rejectsGuard(() => writeOutput(pj(home, n), 'x', { overwrite: true }), 'secret-name');
+        await rejectsGuard(() => writeOutput(pj(cwd, n), 'x'), 'secret-name'); // ホームの外でも
+      }
+      assert.equal(await pgRead(pj(home, '.env'), 'utf8'), 'API_KEY=xxx', '.env は書き換わっていない');
+      // シェル起動ファイルは「書き込みだけ」拒否（読み取りは通る）
+      for (const n of ['.bashrc', '.bash_profile', '.profile', '.zshrc', '.zprofile', '.zshenv', '.zlogin']) {
+        await rejectsGuard(() => writeOutput(pj(home, n), 'echo pwned', { overwrite: true }), 'write-startup-file');
+      }
+      assert.equal(await readGuarded(pj(home, '.zshrc'), 'utf8'), 'ORIGINAL-ZSHRC');
+      // 自動実行の置き場（書き込みだけ拒否）
+      await mkdir(pj(home, 'repo', '.git', 'hooks'), { recursive: true });
+      await mkdir(pj(home, 'Library', 'LaunchAgents'), { recursive: true });
+      await rejectsGuard(() => writeOutput(pj(home, 'repo', '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nevil', { overwrite: true }), 'write-autorun');
+      await rejectsGuard(() => writeOutput(pj(home, 'repo', '.git', 'config'), '[core]', { overwrite: true }), 'write-autorun');
+      await rejectsGuard(() => writeOutput(pj(home, 'Library', 'LaunchAgents', 'x.plist.txt'), 'x'), 'write-autorun');
+      await writeOutput(pj(home, 'repo', 'README.txt'), 'ok-' + String(root === undefined), { overwrite: true }); // 普通のファイルは通る
+      await readGuarded(pj(home, 'repo', '.git', 'hooks'), 'utf8').catch((e) => assert.notEqual(e.code, 'EPATH_NOT_ALLOWED')); // 読み取りは規則に当たらない
+    }
+    // cron（厳格モードで / を許可しても書き込みは拒否）
+    if (process.platform !== 'win32') {
+      useStrict('/');
+      // 万一の書き込みを避けるため、検査だけ（resolveGuarded）で確かめる
+      await rejectsGuard(() => resolveGuarded('/etc/cron.d/firstch-guard-test', 'write'), 'write-cron');
+      await rejectsGuard(() => resolveGuarded('/var/spool/cron/crontabs/root', 'write'), 'write-cron');
+      await rejectsGuard(() => resolveGuarded('/etc/crontab', 'write'), 'write-cron');
+      assert.ok(await resolveGuarded('/etc/hosts', 'read'), 'cron 以外の読み取りは通る（厳格モードで / を許可したとき）');
+    }
+    // 厳格モードで利用者が ~/.config の中を明示したときだけ、その中の .config 規則を外す
+    useStrict(pj(home, '.config', 'myproj'));
+    await writeOutput(pj(home, '.config', 'myproj', 'out.txt'), 'config-ok');
+    assert.equal(await readGuarded(pj(home, '.config', 'myproj', 'out.txt'), 'utf8'), 'config-ok');
+    await rejectsGuard(() => readGuarded(pj(home, '.config', 'other', 'x'), 'utf8'), 'secret-dir');
+    await rejectsGuard(() => writeOutput(pj(home, '.config', 'myproj', '.env'), 'x'), 'secret-name'); // 名前の規則は外れない
+    useStrict(home); // ホーム全体の許可では .config は拒否のまま
+    await rejectsGuard(() => readGuarded(pj(home, '.config', 'myproj', 'out.txt'), 'utf8'), 'secret-dir');
+
+    // ---- (h) overwrite:true でもガードは外れない（ツールの入口から） ----
+    useDefault();
+    {
+      const r1 = await jsonToYaml({ text: '{"a":1}', outputPath: pj(home, '.zshrc'), overwrite: true }).catch((e) => e);
+      assert.ok(r1 instanceof PathNotAllowedError && r1.rule === 'write-startup-file', 'json_yaml: ' + (r1.message || JSON.stringify(r1)));
+      assert.equal(await pgRead(pj(home, '.zshrc'), 'utf8'), 'ORIGINAL-ZSHRC');
+      const r2 = await jsonToYaml({ text: '{"a":1}', outputPath: pj(outside, 'secret.txt'), overwrite: true }).catch((e) => e);
+      assert.ok(r2 instanceof PathNotAllowedError && r2.rule === 'outside-allowed-dirs');
+      assert.equal(await pgRead(pj(outside, 'secret.txt'), 'utf8'), 'TOP-SECRET');
+      // 読み取りの入口: 許可外・秘密ファイルは中身を返さない
+      const r3 = await jsonToYaml({ path: pj(outside, 'secret.txt') }).catch((e) => e);
+      assert.ok(r3 instanceof PathNotAllowedError);
+      const r4 = await jsonToYaml({ path: pj(home, '.env') }).catch((e) => e);
+      assert.ok(r4 instanceof PathNotAllowedError && r4.rule === 'secret-name');
+      assert.ok(!String(r4.message).includes('API_KEY'), '拒否の文面に秘密の中身を出さない');
+      // 許可内は従来どおり動く
+      const okWrite = await jsonToYaml({ text: '{"a":1}', outputPath: pj(home, 'out.yaml') });
+      assert.ok(okWrite && pgExists(pj(home, 'out.yaml')));
+    }
+
+    // ---- 各ツールの入口（読み取り側）が許可外を拒否する ----
+    await rejectsGuard(() => hashGenerate({ path: pj(outside, 'secret.txt') }), 'outside-allowed-dirs');
+    await rejectsGuard(() => hashGenerate({ path: pj(home, '.env') }), 'secret-name');
+    {
+      const { hashFileStream } = await import('./hash.mjs');
+      await rejectsGuard(() => hashFileStream(pj(outside, 'secret.txt')), 'outside-allowed-dirs');
+    }
+    await rejectsGuard(() => csvConvertTool({ path: pj(outside, 'secret.txt'), to: 'json' }), 'outside-allowed-dirs');
+    await rejectsGuard(async () => (await import('./lines.mjs')).linesProcessTool({ path: pj(outside, 'secret.txt') }), 'outside-allowed-dirs');
+    await rejectsGuard(() => base64Convert({ path: pj(outside, 'secret.txt'), mode: 'encode' }), 'outside-allowed-dirs');
+    await rejectsGuard(() => qrGenerateTool({ text: 'x', format: 'svg', outputPath: pj(outside, 'q.svg') }), 'outside-allowed-dirs');
+    await rejectsGuard(() => robotsTxtGenerate({ outputPath: pj(outside, 'robots.txt') }), 'outside-allowed-dirs');
+    {
+      const { wikiDocLintTool } = await import('./wiki-doc-lint.mjs');
+      await rejectsGuard(() => wikiDocLintTool({ paths: [outside] }), 'outside-allowed-dirs');
+      await mkdir(pj(home, 'wiki'), { recursive: true });
+      await pgWrite(pj(home, 'wiki', 'a.md'), '# A\n\nhello\n');
+      const okLint = await wikiDocLintTool({ paths: [pj(home, 'wiki')] });
+      assert.ok(okLint, '許可内のフォルダは点検できる');
+      await rejectsGuard(() => wikiDocLintTool({ paths: [pj(home, 'wiki'), outside] }), 'outside-allowed-dirs'); // 1件でも許可外なら全体を拒否
+    }
+    {
+      const { renderMarp } = await import('./marp.mjs');
+      await rejectsGuard(() => renderMarp('# A', { outputPath: pj(outside, 'slides') }), 'outside-allowed-dirs');
+      // PDF は Chrome が書くので、Chrome の有無にかかわらず出力先の検査が先に走る
+      await rejectsGuard(() => renderMarp('# A', { formats: ['pdf'], outputPath: pj(outside, 'slides') }), 'outside-allowed-dirs');
+      await rejectsGuard(() => renderMarp('# A', { formats: ['html', 'pdf'], outputPath: pj(home, '.ssh', 'slides') }), 'secret-dir');
+      assert.ok(!pgExists(pj(outside, 'slides.html')) && !pgExists(pj(outside, 'slides.pdf')));
+      const okM = await renderMarp('# A', { outputPath: pj(home, 'slides-ok') });
+      assert.ok(pgExists(okM.outputs.html));
+    }
+
+    // ---- (i) paths 配列は1件ごとに検査し、1件でも拒否なら全体を実行しない ----
+    {
+      const png = PNG.sync.write(Object.assign(new PNG({ width: 2, height: 2 }), { data: Buffer.alloc(16, 255) }));
+      await pgWrite(pj(home, 'a.png'), png);
+      await pgWrite(pj(home, 'b.png'), png);
+      await pgWrite(pj(outside, 'c.png'), png);
+      const ok = await convertPathsToWebp([pj(home, 'a.png'), pj(home, 'b.png')], { overwrite: true });
+      assert.equal(ok.converted, 2);
+      await pgRm(pj(home, 'a.webp')); await pgRm(pj(home, 'b.webp'));
+      // 2件目が許可外（読み取り）
+      await rejectsGuard(() => convertPathsToWebp([pj(home, 'a.png'), pj(outside, 'c.png')], {}), 'outside-allowed-dirs');
+      assert.ok(!pgExists(pj(home, 'a.webp')), '1件でも拒否なら、許可内の1件目も変換しない');
+      // 出力先（outputDir）が許可外
+      await rejectsGuard(() => convertPathsToWebp([pj(home, 'a.png')], { outputDir: outside }), 'outside-allowed-dirs');
+      assert.ok(!pgExists(pj(outside, 'a.webp')));
+      // 秘密の名前（読み取り）
+      await rejectsGuard(() => convertPathsToWebp([pj(home, 'a.png'), pj(home, '.env')], {}), 'secret-name');
+      assert.ok(!pgExists(pj(home, 'a.webp')));
+      // 許可内の形式違いは従来どおり1件ごとのエラー（全体は止まらない）
+      await pgWrite(pj(home, 'notimg.txt'), 'hello');
+      const mixed = await convertPathsToWebp([pj(home, 'a.png'), pj(home, 'notimg.txt')], {});
+      assert.equal(mixed.converted, 1);
+      assert.match(mixed.results[1].error, /PNG \/ JPEG/);
+    }
+    console.log('  ok - path-guard: 許可外・..・リンク・厳格/既定・常に拒否・overwrite・paths 配列');
+  } finally {
+    process.chdir(saved.cwd);
+    for (const k of ['HOME', 'USERPROFILE', 'TMPDIR', 'TMP', 'TEMP']) setEnv(k, saved[k]);
+    setEnv(ALLOWED_DIRS_ENV, saved.ALLOWED);
+    await pgRm(base, { recursive: true, force: true });
+  }
+  console.log('ok path_guard');
+}

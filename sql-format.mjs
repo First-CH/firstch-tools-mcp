@@ -3,7 +3,7 @@
 // 「整形コア」ブロックは site 側の site/sql-format/app.js と同一の実装。
 // 2箇所ルール: 片方を直したらもう片方も同じ内容で直す（site側が正本）。
 // 使っているのは String/RegExp/Array/Set だけなので、ブラウザ版のコードをそのまま持ってこられる。
-import { readFile } from 'node:fs/promises';
+import { readGuarded } from './path-guard.mjs';
 import { writeOutput } from './fs-safe.mjs';
 import { basename } from 'node:path';
 
@@ -655,7 +655,7 @@ export async function sqlFormatTool(opts = {}) {
   check('logicStyle', opts.logicStyle, SQL_LOGIC_STYLES);
   check('eol', opts.eol, ['lf', 'crlf']);
 
-  const source = hasText ? opts.text : await readFile(opts.path, 'utf8');
+  const source = hasText ? opts.text : await readGuarded(opts.path, 'utf8');
   if (String(source).trim() === '') throw new SqlFormatError('整形するSQLが空です');
   const o = sqlOptions(opts);
   const r = sqlFormat(source, o);

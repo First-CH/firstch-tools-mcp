@@ -16,7 +16,7 @@
  *
  * 外部ライブラリなし。完全ローカル処理・ネットワーク送信なし（別ファイル・URLを指す $ref も読みに行かない）。 */
 
-import { readFile } from 'node:fs/promises';
+import { readGuarded } from './path-guard.mjs';
 import { join, isAbsolute } from 'node:path';
 import { writeOutput } from './fs-safe.mjs';
 
@@ -2883,7 +2883,7 @@ export async function openApiDocGenerateTool(opts = {}) {
   if (hasSpec) {
     text = o.spec;
   } else {
-    const buf = await readFile(o.path);
+    const buf = await readGuarded(o.path);
     if (buf.length > MAX_BYTES) throw new OpenApiDocToolError(`${MAX_BYTES / 1024 / 1024}MBを超えるファイルは読み込みません: ${o.path}`);
     text = buf.toString('utf8');
   }

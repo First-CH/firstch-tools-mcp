@@ -19,6 +19,7 @@
 // allowRemote: true を渡したときだけ、Markdown が参照する外部の画像・CSS を読み込む。
 
 import { readFile, writeFile, rm } from 'node:fs/promises';
+import { resolveGuarded } from './path-guard.mjs';
 import { writeOutput, defaultOutputDir, OutputExistsError } from './fs-safe.mjs';
 import { existsSync } from 'node:fs';
 import { execFile } from 'node:child_process';
@@ -230,7 +231,14 @@ export async function renderMarp(markdown, opts = {}) {
 
   let htmlForPrint;
   // PDF は Chrome が書くので、上書きの確認を先に済ませる
-  if (wantPdf && !overwrite && existsSync(`${base}.pdf`)) throw new OutputExistsError(`${base}.pdf`);
+  // Chrome は writeOutput を通らずに書くので、PDF の出力先もここで検査し、検査した実体のパスへ書かせる
+  let pdfTarget;
+  if (wantPdf) {
+    pdfTarget = await resolveGuarded(`${base}.pdf`, 'write');
+    if (!overwrite && existsSync(pdfTarget)) throw new OutputExistsError(`${base}.pdf`);
+  }
+  // html も先に検査する（html の書き込みが済んでから pdf だけ拒否される、という中途半端な状態を作らない）
+  if (wantHtml) await resolveGuarded(`${base}.html`, 'write');
   if (wantHtml) {
     outputs.html = `${base}.html`;
     await writeOutput(outputs.html, doc, { overwrite });
@@ -257,7 +265,7 @@ export async function renderMarp(markdown, opts = {}) {
       }
       try {
         outputs.pdf = `${base}.pdf`;
-        await htmlToPdf(chrome, htmlForPrint, outputs.pdf, { allowRemote });
+        await htmlToPdf(chrome, htmlForPrint, pdfTarget, { allowRemote });
       } catch (e) {
         delete outputs.pdf;
         result.pdf_skipped = `PDF生成に失敗しました: ${String(e.message || e)}`;

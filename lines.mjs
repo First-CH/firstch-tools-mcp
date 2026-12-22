@@ -10,7 +10,7 @@
  * 並べ替えの照合は Intl.Collator('ja')（Node の ICU）。シャッフルは seed があれば再現可能な
  * 疑似乱数、無ければ crypto.getRandomValues。完全ローカル処理・ネットワーク送信なし。 */
 
-import { readFile } from 'node:fs/promises';
+import { readGuarded } from './path-guard.mjs';
 import { basename, isAbsolute } from 'node:path';
 import { writeOutput } from './fs-safe.mjs';
 
@@ -346,7 +346,7 @@ export async function linesProcessTool(opts = {}) {
     text = opts.text;
   } else {
     if (!isAbsolute(String(opts.path))) throw new LinesToolError('path は絶対パスで指定してください');
-    const buf = await readFile(opts.path);
+    const buf = await readGuarded(opts.path);
     if (buf.length > MAX_BYTES) throw new LinesToolError(`ファイルが大きすぎます（${MAX_BYTES / 1024 / 1024}MB まで）: ${buf.length} bytes`);
     text = buf.toString('utf8').replace(/^﻿/, '');
   }

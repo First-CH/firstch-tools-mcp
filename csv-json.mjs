@@ -8,7 +8,7 @@
  *
  * 使っているのは String/RegExp/JSON だけなので、ブラウザ版のコードをそのまま持ってこられる。
  * 完全ローカル処理・ネットワーク送信なし。 */
-import { readFile } from 'node:fs/promises';
+import { readGuarded } from './path-guard.mjs';
 import { writeOutput } from './fs-safe.mjs';
 import { basename } from 'node:path';
 
@@ -790,7 +790,7 @@ export async function csvConvertTool(opts = {}) {
     throw new CsvConvertError(`direction は auto / csv2json / json2csv のいずれか: ${o.direction}`);
   }
 
-  const input = hasText ? o.text : await readFile(o.path, 'utf8');
+  const input = hasText ? o.text : await readGuarded(o.path, 'utf8');
   const guessed = !o.direction || o.direction === 'auto';
   const direction = guessed ? csvGuessDirection(input) : o.direction;
 

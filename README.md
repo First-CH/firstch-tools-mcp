@@ -203,6 +203,23 @@ The server also offers a few MCP prompts — step-by-step recipes that tell the 
 
 Tool results keep the JSON text block they always had (for older clients) and, when the result is a JSON object, also carry the same object as `structuredContent`. No tool declares an `outputSchema` yet.
 
+### File access boundary (`FIRSTCH_TOOLS_MCP_ALLOWED_DIRS`)
+
+Tools that read or write files (`path`, `paths`, `pathA`/`pathB`, `inputPath`, `outputPath`, `outputDir`, …) check every path **before opening it**. An AI agent that has been steered by a prompt injection could otherwise be made to read `~/.ssh/id_rsa` or overwrite `~/.zshrc`. The check works on the real path: relative paths, `..` and symbolic links are resolved first (for an output file that does not exist yet, its nearest existing parent is resolved), and the resolved path is what gets opened.
+
+- **Default (variable not set):** only files inside your **home directory**, the **OS temp directory** and the server's **current working directory** can be read or written. `/etc`, `/proc`, `/var`, `/Library`, `/` and so on are refused. (If the working directory is `/`, it is not counted.)
+- **Strict (variable set):** set `FIRSTCH_TOOLS_MCP_ALLOWED_DIRS` to a list of folders (separated by `:` on macOS/Linux, `;` on Windows; `~` is expanded) and **only those folders** can be used. The home, temp and working directories are then no longer allowed, except `<OS temp dir>/firstch-tools-mcp/` (where results go when you give no output path). A value that is empty or only spaces counts as not set; folders that do not exist are ignored.
+- **Always refused, in both modes, for reading and writing:** everything under `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.config` (plus `~/.azure`, `~/.oci`, `~/.password-store`, `~/Library/Keychains`); files named `.npmrc`, `.netrc`, `.git-credentials`, `.pypirc`, `.pgpass`, `.vault-token`, `.env*`, `id_rsa*` / `id_ed25519*` / `id_ecdsa*` / `id_dsa*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.ppk`, and shell history files. In strict mode, a folder you list that is itself inside `~/.config` is allowed (the other rules still apply).
+- **Always refused for writing only:** shell start-up files (`.bashrc`, `.bash_profile`, `.profile`, `.zshrc`, `.zprofile`, `.zshenv`, `.zlogin`, …), `.git/hooks/` and `.git/config`, `Library/LaunchAgents` and `Library/LaunchDaemons`, and cron locations (`/etc/cron*`, `/var/spool/cron`, …).
+- `overwrite: true` does not lift any of this. `webp_convert` checks every input and output first; if one is refused, nothing is converted. A refused call fails with error code `EPATH_NOT_ALLOWED` and a message naming the rule (it does not list your allowed folders).
+
+```json
+{ "mcpServers": { "firstch-tools": { "command": "npx", "args": ["-y", "@first-ch/tools-mcp"],
+  "env": { "FIRSTCH_TOOLS_MCP_ALLOWED_DIRS": "/Users/me/work/project:/Users/me/Downloads" } } } }
+```
+
+This is a guard against mistaken or injected paths, not a sandbox: it does not stop a process that can already run commands as you, and `marp_render`'s Chrome still loads local images that your Markdown references.
+
 ## Network access, files and privacy
 
 - **Local tools vs. `app_*` tools.** Every tool without the `app_` prefix runs entirely on your machine and sends nothing anywhere. **The `app_*` tools are the exception by design: each call sends its input (the URL, domain name, DKIM selector or text you pass) to First CH's server at apps.first-ch.com**, which processes it and returns the result. The apps store neither the input nor the result; the AI apps (`app_tone_check`, `app_lp_persona_check`) pass the text to Cloudflare Workers AI and keep only a per-day call count (no text, no IP) to enforce the daily cap. Like any web request, the call reveals your public IP address to apps.first-ch.com (hosted on Cloudflare); it is used only for in-memory per-IP rate limits and is not stored. The apps that check a site fetch that site from First CH's server. The User-Agent is `first-ch-tools-mcp/<version>`. Don't pass anything confidential to an `app_*` tool, and stick to the local tools when nothing may leave your machine. `FIRSTCH_APPS_BASE_URL` overrides the base URL (for testing).
@@ -451,6 +468,20 @@ MCP の prompts として、よくある作業の手順書をいくつか出し�
 #### 構造化された結果（structuredContent）
 
 ツールの結果は、従来どおりの JSON の文字列（text）に加えて、結果が JSON のオブジェクトなら同じ中身を `structuredContent` にも載せます（古いクライアントは text をそのまま読めます）。`outputSchema` はまだどのツールにも宣言していません。
+
+#### ファイルを扱える範囲（`FIRSTCH_TOOLS_MCP_ALLOWED_DIRS`）
+
+ファイルを読み書きするツール（`path`・`paths`・`pathA`/`pathB`・`inputPath`・`outputPath`・`outputDir` など）は、**開く前に必ずパスを検査**します。プロンプトインジェクションでAIが誘導されても、`~/.ssh/id_rsa` を読んだり `~/.zshrc` を書き換えたりできないようにするためです。検査は文字列ではなく実体で行い、相対パス・`..`・シンボリックリンクを先に解決します（まだ無い出力ファイルは、存在する最も近い親を解決します）。検査した実体のパスをそのまま開きます。
+
+- **既定（環境変数が未設定）:** **ホームディレクトリ・OS の一時フォルダ・サーバーの現在のフォルダ**の中だけ読み書きできます。`/etc`・`/proc`・`/var`・`/Library`・`/` などは拒否します（現在のフォルダが `/` のときは数えません）。
+- **厳格（環境変数を設定）:** `FIRSTCH_TOOLS_MCP_ALLOWED_DIRS` にフォルダを列挙する（macOS/Linux は `:`、Windows は `;` 区切り・`~` は展開）と、**そこに列挙したフォルダの中だけ**使えます。ホーム・一時フォルダ・現在のフォルダは許可されなくなります（出力先を省略したときの置き場 `<OSの一時フォルダ>/firstch-tools-mcp/` だけは常に許可）。空や空白だけの値は未設定と同じ、存在しないフォルダは無視します。
+- **どちらのモードでも常に拒否（読み・書きとも）:** `~/.ssh`・`~/.aws`・`~/.gnupg`・`~/.kube`・`~/.docker`・`~/.config`（と `~/.azure`・`~/.oci`・`~/.password-store`・`~/Library/Keychains`）の中、`.npmrc`・`.netrc`・`.git-credentials`・`.pypirc`・`.pgpass`・`.vault-token`・`.env*`・`id_rsa*` / `id_ed25519*` / `id_ecdsa*` / `id_dsa*`・`*.pem`・`*.key`・`*.p12`・`*.pfx`・`*.ppk`・シェルの履歴ファイル。厳格モードで列挙したフォルダ自体が `~/.config` の中にあるときは、そのフォルダは使えます（ほかの規則は残ります）。
+- **書き込みだけ常に拒否:** シェルの起動ファイル（`.bashrc`・`.bash_profile`・`.profile`・`.zshrc`・`.zprofile`・`.zshenv`・`.zlogin` など）、`.git/hooks/` と `.git/config`、`Library/LaunchAgents`・`Library/LaunchDaemons`、cron の置き場（`/etc/cron*`・`/var/spool/cron` など）。
+- `overwrite: true` でもこの検査は外れません。`webp_convert` は全件の入力・出力を先に検査し、1件でも拒否なら何も変換しません。拒否は `EPATH_NOT_ALLOWED` のエラーで、どの規則かを文面で示します（許可フォルダの一覧は出しません）。
+
+設定例は英語節の JSON を参照してください（`env` に `FIRSTCH_TOOLS_MCP_ALLOWED_DIRS` を渡します）。
+
+これは誤ったパスや注入されたパスへの防御で、サンドボックスではありません。すでにあなたの権限でコマンドを実行できるプロセスは止められず、`marp_render` の Chrome は Markdown が参照するローカル画像を引き続き読み込みます。
 
 ### 通信・ファイル・プライバシー
 

@@ -4,7 +4,7 @@
 // 2箇所ルール: 片方を直したらもう片方も同じ内容で直す（site側が正本）。
 // btoa / atob / TextEncoder / TextDecoder は Node 18+ にグローバルで存在するため、
 // ブラウザ版のコードをそのまま持ってこられる（環境差で結果がずれない）。
-import { readFile } from 'node:fs/promises';
+import { readGuarded } from './path-guard.mjs';
 import { writeOutput } from './fs-safe.mjs';
 import { basename } from 'node:path';
 
@@ -303,7 +303,7 @@ export async function base64Convert(opts = {}) {
   if (hasText) {
     bytes = new TextEncoder().encode(opts.text);
   } else {
-    bytes = new Uint8Array(await readFile(opts.path));
+    bytes = new Uint8Array(await readGuarded(opts.path));
     name = basename(opts.path);
   }
 

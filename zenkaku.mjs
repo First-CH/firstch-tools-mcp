@@ -3,7 +3,7 @@
 // 「変換コア」ブロックは site 側の site/zenkaku/app.js と同一の実装。
 // 2箇所ルール: 片方を直したらもう片方も同じ内容で直す（site側が正本）。
 // 使っているのは String/RegExp/Map だけなので、ブラウザ版のコードをそのまま持ってこられる。
-import { readFile } from 'node:fs/promises';
+import { readGuarded } from './path-guard.mjs';
 import { writeOutput } from './fs-safe.mjs';
 import { basename } from 'node:path';
 
@@ -429,7 +429,7 @@ export async function zenkakuConvertTool(opts = {}) {
       composeMarks: flag('composeMarks'),
     };
 
-  const input = hasText ? opts.text : await readFile(opts.path, 'utf8');
+  const input = hasText ? opts.text : await readGuarded(opts.path, 'utf8');
   const r = zenkakuConvert({ ...request, text: input });
 
   const notes = r.notes.slice();
