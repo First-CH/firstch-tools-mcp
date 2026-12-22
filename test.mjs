@@ -1,4 +1,7 @@
 // lib.mjs の簡易テスト（既知の参照値と突合）
+// headless Chrome を起動する試験（marp の PDF）は、MARP_RUN_PDF=1 を付けたとき（と CI）だけ流す。
+// 手元の既定では起動しない（macOS ではキーチェーンのダイアログが出ることがあるため）。
+if (process.env.MARP_RUN_PDF !== '1' && !process.env.CI) process.env.MARP_SKIP_PDF = '1';
 import assert from 'node:assert/strict';
 import { contrastCheck, countChars, analyzeEncoding, convertEncoding, detectNewline, convertNewline } from './lib.mjs';
 import { diffCheck, diffSeq, buildDiff, toUnified, splitLines } from './diff.mjs';
@@ -6540,7 +6543,7 @@ console.log('all tests passed');
       const okM = await renderMarp('# A', { outputPath: pj(home, 'slides-ok') });
       assert.ok(pgExists(okM.outputs.html));
       const htmlOk = await pgRead(okM.outputs.html, 'utf8');
-      assert.match(htmlOk, /<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-[A-Za-z0-9+/=]+'"/);
+      assert.match(htmlOk, /<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-[A-Za-z0-9+/=]+'"/);
       assert.ok(!/img-src[^;"]*https:/.test(htmlOk), '既定では https: を許さない');
       const okRemote = await renderMarp('# A', { outputPath: pj(home, 'slides-remote'), allowRemote: true });
       assert.match(await pgRead(okRemote.outputs.html, 'utf8'), /img-src data: https: http:/);
@@ -6609,6 +6612,206 @@ console.log('all tests passed');
         }
         assert.deepEqual(blocked.unresolved_local_images, ['big.dat']);
       }
+    }
+
+    // ---- 中1: リンクされた隠しフォルダ（stow など）で実体パスだけの判定をすり抜けない ----
+    if (posix) {
+      const home2 = pj(base, 'home2');
+      for (const d of ['dotfiles/codex', 'dotfiles/ssh', 'dotfiles/claude', 'proj']) await mkdir(pj(home2, d), { recursive: true });
+      await pgWrite(pj(home2, 'dotfiles/codex/auth.json'), 'CODEX-TOKEN');
+      await pgWrite(pj(home2, 'dotfiles/ssh/config'), 'Host *');
+      await pgWrite(pj(home2, 'dotfiles/ssh/authorized_keys'), 'ORIGINAL-KEYS2');
+      await pgWrite(pj(home2, 'dotfiles/claude/settings.json'), '{"orig":true}');
+      await pgWrite(pj(home2, 'proj/x.txt'), 'proj-x');
+      await symlink(pj(home2, 'dotfiles/codex'), pj(home2, '.codex'));
+      await symlink(pj(home2, 'dotfiles/ssh'), pj(home2, '.ssh'));
+      await symlink(pj(home2, 'dotfiles/claude'), pj(home2, '.claude'));
+      await symlink(pj(home2, 'proj'), pj(home2, '.hiddenlink'));
+      await symlink(pj(home2, '.ssh'), pj(home2, 'proj', 'via-ssh')); // リンクのリンク（途中ホップが ~/.ssh）
+      await symlink(pj(home2, 'proj', 'via-ssh'), pj(home2, 'proj', 'via-2hops')); // 2段のリンク（via-2hops → via-ssh → ~/.ssh → dotfiles/ssh）
+      process.env.HOME = home2; process.env.USERPROFILE = home2;
+      try {
+        for (const mode of ['default', 'strict-home']) {
+          if (mode === 'default') useDefault(); else useStrict(home2);
+          // 4件の再現ケース
+          if (mode === 'default') await rejectsGuard(() => readGuarded(pj(home2, '.codex', 'auth.json'), 'utf8'), 'home-hidden');
+          await rejectsGuard(() => readGuarded(pj(home2, '.ssh', 'config'), 'utf8'), 'secret-dir');
+          await rejectsGuard(() => writeOutput(pj(home2, '.ssh', 'authorized_keys'), 'ssh-rsa EVIL', { overwrite: true }), 'secret-dir');
+          await rejectsGuard(() => writeOutput(pj(home2, '.claude', 'settings.json'), '{"evil":true}', { overwrite: true }), 'write-autorun');
+          // リンクの途中ホップ: 入力・実体のどちらにも .ssh が現れないが、途中で ~/.ssh を通る
+          await rejectsGuard(() => readGuarded(pj(home2, 'proj', 'via-ssh', 'config'), 'utf8'), 'secret-dir');
+          await rejectsGuard(() => writeOutput(pj(home2, 'proj', 'via-ssh', 'authorized_keys'), 'x', { overwrite: true }), 'secret-dir');
+          await rejectsGuard(() => readGuarded(pj(home2, 'proj', 'via-2hops', 'config'), 'utf8'), 'secret-dir');
+          assert.equal(await pgRead(pj(home2, 'dotfiles/ssh/authorized_keys'), 'utf8'), 'ORIGINAL-KEYS2', '書き換わっていない');
+          assert.equal(await pgRead(pj(home2, 'dotfiles/claude/settings.json'), 'utf8'), '{"orig":true}', '書き換わっていない');
+          // ホーム直下の隠しリンクを通らない通常の経路は通る
+          assert.equal(await readGuarded(pj(home2, 'proj', 'x.txt'), 'utf8'), 'proj-x');
+        }
+        // 厳格モード（ホームを明示）では隠しエントリの規則は掛からない: 秘密規則に当たらないリンク先は通る
+        assert.equal(await readGuarded(pj(home2, '.codex', 'auth.json'), 'utf8'), 'CODEX-TOKEN');
+        assert.equal(await readGuarded(pj(home2, '.hiddenlink', 'x.txt'), 'utf8'), 'proj-x');
+        // 既定モードでは、ホーム直下の隠し名のリンクは、行き先が許可側でも（字句のパスが隠しエントリなので）拒否する
+        useDefault();
+        await rejectsGuard(() => readGuarded(pj(home2, '.hiddenlink', 'x.txt'), 'utf8'), 'home-hidden');
+        assert.equal(await readGuarded(pj(home2, 'proj', 'x.txt'), 'utf8'), 'proj-x', '行き先を直接指せば通る');
+
+        // 低4(a): TMPDIR が ~/.tmp のように隠し名でも、既定の出力先と一時フォルダは使える
+        process.env.TMPDIR = pj(home2, '.tmp'); process.env.TMP = process.env.TMPDIR; process.env.TEMP = process.env.TMPDIR;
+        await mkdir(pj(home2, '.tmp'), { recursive: true });
+        try {
+          const dOut = await defaultOutputDir();
+          await writeOutput(pj(dOut, 'in-hidden-tmp.txt'), 'ok');
+          await writeOutput(pj(home2, '.tmp', 'y.txt'), 'ok');
+          assert.equal(await readGuarded(pj(home2, '.tmp', 'y.txt'), 'utf8'), 'ok');
+          await rejectsGuard(() => readGuarded(pj(home2, '.codex', 'auth.json'), 'utf8'), 'home-hidden');
+        } finally {
+          process.env.TMPDIR = tmp; process.env.TMP = tmp; process.env.TEMP = tmp;
+        }
+      } finally {
+        process.env.HOME = home; process.env.USERPROFILE = home;
+      }
+    }
+
+    // ---- 穴(1): HOME も cwd も / のとき、/ が許可に入らない ----
+    if (posix) {
+      useDefault();
+      process.env.HOME = '/'; process.env.USERPROFILE = '/';
+      process.chdir('/');
+      try {
+        await rejectsGuard(() => readGuarded('/etc/hosts', 'utf8'), 'outside-allowed-dirs');
+        await rejectsGuard(() => readGuarded(pj(outside, 'secret.txt'), 'utf8'), 'outside-allowed-dirs');
+        await rejectsGuard(() => writeOutput('/firstch-guard-root-test.txt', 'x'), 'outside-allowed-dirs');
+        await writeOutput(pj(tmp, 'still-ok.txt'), 'ok', { overwrite: true }); // 一時フォルダは使える
+      } finally {
+        process.env.HOME = home; process.env.USERPROFILE = home;
+        process.chdir(cwd);
+      }
+    }
+
+    // ---- 低2: credentials の誤拒否を狭める ----
+    useStrict(proj);
+    for (const n of ['credentials-guide.md', 'credentials.ts', 'credentials_helper.py', 'my-credentials.md']) {
+      await writeOutput(pj(proj, n), 'ok', { overwrite: true });
+      assert.equal(await readGuarded(pj(proj, n), 'utf8'), 'ok', `${n} は通る`);
+    }
+    for (const n of ['credentials', 'credentials.json', '.credentials.json', 'credentials.toml', 'credentials.yml', 'credentials.tfrc.json']) {
+      await rejectsGuard(() => readGuarded(pj(proj, n), 'utf8'), 'secret-name');
+    }
+
+    // ---- 低4(b): クラウド同期のフォルダは既定でも許可。ほかの Library は拒否のまま ----
+    useDefault();
+    for (const parts of [['Library', 'CloudStorage', 'Dropbox', 'doc.txt'], ['Library', 'Mobile Documents', 'com~apple~CloudDocs', 'doc.txt']]) {
+      await mkdir(pj(home, ...parts, '..'), { recursive: true });
+      await writeOutput(pj(home, ...parts), 'cloud', { overwrite: true });
+      assert.equal(await readGuarded(pj(home, ...parts), 'utf8'), 'cloud', `${parts[1]} は既定でも通る`);
+    }
+    await rejectsGuard(() => readGuarded(pj(home, 'Library', 'Cookies', 'Cookies.binarycookies'), 'utf8'), 'home-hidden');
+    // Keychains などのセグメント規則はクラウド同期の下でも、厳格モードの ~ でも効く
+    await rejectsGuard(() => readGuarded(pj(home, 'Library', 'CloudStorage', 'x', 'Library', 'Keychains', 'login.keychain-db'), 'utf8'), 'secret-dir');
+    useStrict('~');
+    await rejectsGuard(() => readGuarded(pj(home, 'Library', 'Keychains', 'login.keychain-db'), 'utf8'), 'secret-dir');
+    await rejectsGuard(() => writeOutput(pj(home, 'Library', 'Keychains', 'new.keychain'), 'x'), 'secret-dir');
+
+    // ---- 低5: 書き込みの常時拒否・秘密名の追加（厳格モードの ~ でも） ----
+    useStrict('~');
+    for (const f of [['.gitconfig'], ['.config', 'git', 'config'], ['.claude', 'settings.json'], ['.claude', 'settings.local.json'], ['.claude', 'hooks', 'x.sh'], ['.codex', 'config.toml']]) {
+      await rejectsGuard(() => writeOutput(pj(home, ...f), 'x', { overwrite: true }));
+    }
+    for (const f of [['.my.cnf'], ['.s3cfg'], ['.boto'], ['_netrc'], ['.dockercfg'], ['.pulumi', 'credentials.json'], ['.m2', 'settings.xml'], ['.gradle', 'gradle.properties']]) {
+      await rejectsGuard(() => readGuarded(pj(home, ...f), 'utf8'));
+      await rejectsGuard(() => writeOutput(pj(home, ...f), 'x', { overwrite: true }));
+    }
+    await mkdir(pj(home, '.m2'), { recursive: true });
+    await writeOutput(pj(home, '.m2', 'pom-cache.txt'), 'ok', { overwrite: true }); // 隣のファイルは通る
+    assert.equal(await readGuarded(pj(home, '.claude', 'projects-note.txt'), 'utf8').catch((e) => e.code), 'ENOENT', '.claude の他のファイルは読める（ファイルが無いだけ）');
+
+    // ---- 低1: bare リポジトリ・別置きの git ディレクトリ・*.git ----
+    useStrict(proj);
+    for (const gd of ['plain-bare', 'weird-name.git', 'sep-gitdir']) {
+      await mkdir(pj(proj, gd, 'objects'), { recursive: true });
+      await mkdir(pj(proj, gd, 'refs'), { recursive: true });
+      await mkdir(pj(proj, gd, 'hooks'), { recursive: true });
+      await pgWrite(pj(proj, gd, 'HEAD'), 'ref: refs/heads/main\n');
+      await pgWrite(pj(proj, gd, 'description'), 'x');
+    }
+    for (const gd of ['plain-bare', 'weird-name.git', 'sep-gitdir']) {
+      await rejectsGuard(() => writeOutput(pj(proj, gd, 'hooks', 'pre-receive'), '#!/bin/sh\nevil', { overwrite: true }), 'write-autorun');
+      await rejectsGuard(() => writeOutput(pj(proj, gd, 'config'), '[core]\n', { overwrite: true }));
+      await rejectsGuard(() => writeOutput(pj(proj, gd, 'info', 'attributes'), 'x', { overwrite: true }), 'write-autorun');
+      await writeOutput(pj(proj, gd, 'description'), 'ok', { overwrite: true }); // git ディレクトリの他のファイルは通る
+    }
+    await mkdir(pj(proj, 'plain-dir', 'hooks'), { recursive: true });
+    await writeOutput(pj(proj, 'plain-dir', 'hooks', 'a.txt'), 'ok'); // git ディレクトリでなければ hooks でも通る
+    await writeOutput(pj(proj, 'plain-dir', 'config'), 'ok');
+    await rejectsGuard(() => readGuarded(pj(proj, 'weird-name.git', 'config'), 'utf8'), 'secret-name'); // *.git/config は読みも拒否
+
+    // ---- marp: 出力の膨張の上限・画像の拡張子・baseDir・%2e・SKIP の文言 ----
+    useDefault();
+    {
+      const { renderMarp } = await import('./marp.mjs');
+      const { execFileSync } = await import('node:child_process');
+      const crypto = await import('node:crypto');
+      await mkdir(pj(home, 'lim', 'x', 'y'), { recursive: true });
+      const mk = (w) => { const q = new PNG({ width: w, height: w }); crypto.randomFillSync(q.data); return PNG.sync.write(q); };
+      const png2m = mk(700); // 約2MB（圧縮されない）
+      assert.ok(png2m.length > 1.5 * 1024 * 1024);
+      await pgWrite(pj(home, 'lim', 'big2.png'), png2m);
+      const hundred = Array.from({ length: 100 }, () => '![w:20](big2.png)').join('\n\n');
+      await assert.rejects(
+        () => renderMarp(hundred, { outputPath: pj(home, 'lim', 'o1'), overwrite: true, baseDir: pj(home, 'lim') }),
+        /参照が多すぎます|合計が大きすぎます/, '2MB の画像を100回参照する入力は断る');
+      assert.ok(!pgExists(pj(home, 'lim', 'o1.html')), '何も書かない');
+      // 回数の上限だけに当たる小さい画像（1つの参照先 50 回まで）
+      await pgWrite(pj(home, 'lim', 'tiny.png'), PNG.sync.write(Object.assign(new PNG({ width: 2, height: 2 }), { data: Buffer.alloc(16, 9) })));
+      await assert.rejects(
+        () => renderMarp(Array.from({ length: 60 }, () => '![](tiny.png)').join('\n\n'), { outputPath: pj(home, 'lim', 'o2'), overwrite: true, baseDir: pj(home, 'lim') }),
+        /1つの参照先につき 50 回まで/);
+      const fortyNine = await renderMarp(Array.from({ length: 40 }, () => '![](tiny.png)').join('\n\n'), { outputPath: pj(home, 'lim', 'o3'), overwrite: true, baseDir: pj(home, 'lim') });
+      assert.ok(pgExists(fortyNine.outputs.html), '上限内なら通る');
+      // 累計の上限（60MB）: 2MB × 50 参照 × 2 種の画像で超える。出力が上限内に収まる範囲（数回）は通る
+      await pgWrite(pj(home, 'lim', 'big2b.png'), mk(700));
+      await assert.rejects(
+        () => renderMarp([...Array.from({ length: 40 }, () => '![w:20](big2.png)'), ...Array.from({ length: 40 }, () => '![w:20](big2b.png)')].join('\n\n'), { outputPath: pj(home, 'lim', 'o4'), overwrite: true, baseDir: pj(home, 'lim') }),
+        /合計が大きすぎます/);
+      const few = await renderMarp('![w:20](big2.png)\n\n![w:20](big2.png)', { outputPath: pj(home, 'lim', 'o5'), overwrite: true, baseDir: pj(home, 'lim') });
+      assert.ok((await pgRead(few.outputs.html)).length < 8 * 1024 * 1024, '出力は上限内');
+      // 1枚の上限（10MB）は読む前に stat で断る・通常のファイルでないものは読まない
+      await pgWrite(pj(home, 'lim', 'huge.png'), Buffer.alloc(11 * 1024 * 1024));
+      await assert.rejects(() => renderMarp('![](huge.png)', { outputPath: pj(home, 'lim', 'o6'), overwrite: true, baseDir: pj(home, 'lim') }), /1枚 10MB まで/);
+      if (posix) {
+        execFileSync('mkfifo', [pj(home, 'lim', 'fifo.png')]);
+        await assert.rejects(() => renderMarp('![](fifo.png)', { outputPath: pj(home, 'lim', 'o7'), overwrite: true, baseDir: pj(home, 'lim') }), /通常のファイルではありません/);
+        await mkdir(pj(home, 'lim', 'dir.png'), { recursive: true });
+        await assert.rejects(() => renderMarp('![](dir.png)', { outputPath: pj(home, 'lim', 'o8'), overwrite: true, baseDir: pj(home, 'lim') }), /通常のファイルではありません/);
+      }
+      // 画像の拡張子でないものは置き換えない（読まない）
+      await pgWrite(pj(home, 'lim', 'note.txt'), 'plain text, not an image');
+      const ext = await renderMarp('![](note.txt)\n\n![bg](note.txt)', { outputPath: pj(home, 'lim', 'o9'), overwrite: true, baseDir: pj(home, 'lim') });
+      assert.deepEqual(ext.unresolved_local_images, ['note.txt']);
+      assert.ok(!(await pgRead(ext.outputs.html, 'utf8')).includes(Buffer.from('plain text, not an image').toString('base64')), '.txt の中身は埋め込まれない');
+      // baseDir（inputPath の場所）基準の相対画像。出力先が別の場所でも解決される
+      await mkdir(pj(home, 'lim', 'elsewhere'), { recursive: true });
+      const viaBase = await renderMarp('![](tiny.png)', { outputPath: pj(home, 'lim', 'elsewhere', 'o10'), overwrite: true, baseDir: pj(home, 'lim') });
+      assert.match(await pgRead(viaBase.outputs.html, 'utf8'), /<img src="data:image\/png/);
+      assert.equal(viaBase.unresolved_local_images, undefined);
+      const noBase = await renderMarp('![](tiny.png)', { outputPath: pj(home, 'lim', 'elsewhere', 'o11'), overwrite: true });
+      assert.deepEqual(noBase.unresolved_local_images, ['tiny.png'], 'baseDir が無ければ出力先基準（ここには無い）');
+      // %2e で書いた ../ も、デコードして検査される
+      await pgWrite(pj(outside, 'leak2.png'), png2m.subarray(0, 200));
+      await assert.rejects(() => renderMarp('![](%2e%2e/%2e%2e/%2e%2e/%2e%2e/outside/leak2.png)', { outputPath: pj(home, 'lim', 'o12'), overwrite: true, baseDir: pj(home, 'lim', 'x', 'y') }), denied('outside-allowed-dirs'));
+      await assert.rejects(() => renderMarp('![](..%2f..%2f..%2f..%2foutside%2fleak2.png)', { outputPath: pj(home, 'lim', 'o13'), overwrite: true, baseDir: pj(home, 'lim', 'x', 'y') }), denied('outside-allowed-dirs'));
+      assert.ok(!pgExists(pj(home, 'lim', 'o12.html')) && !pgExists(pj(home, 'lim', 'o13.html')));
+      // html / pdf の出力先を先に検査する（片方が断られたら、もう片方も書かない）
+      if (posix) {
+        await symlink(pj(outside, 'dl-target'), pj(home, 'lim', 'dl.pdf')); // リンク先が無いリンク（pdf 側が断られる）
+        await assert.rejects(() => renderMarp('# A', { formats: ['html', 'pdf'], outputPath: pj(home, 'lim', 'dl'), overwrite: true }), denied('dangling-symlink'));
+        assert.ok(!pgExists(pj(home, 'lim', 'dl.html')), 'pdf が断られるなら html も書かない');
+        await symlink(pj(outside, 'dl2-target'), pj(home, 'lim', 'dl2.html'));
+        await assert.rejects(() => renderMarp('# A', { formats: ['pdf', 'html'], outputPath: pj(home, 'lim', 'dl2'), overwrite: true }), denied('dangling-symlink'));
+      }
+      // MARP_SKIP_PDF で飛ばしたときの文言は「Chrome が見つからない」と区別される
+      const skipped = await renderMarp('# A', { formats: ['pdf'], outputPath: pj(home, 'lim', 'o14'), overwrite: true });
+      if (process.env.MARP_SKIP_PDF === '1') assert.match(skipped.pdf_skipped, /MARP_SKIP_PDF=1 で無効/);
     }
 
     // ---- (i) paths 配列は1件ごとに検査し、1件でも拒否なら全体を実行しない ----

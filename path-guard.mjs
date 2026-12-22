@@ -32,7 +32,7 @@
 // 「存在する最も近い親」を realpath して残りを連結する。macOS の firmlink（/System/Volumes/Data）は
 // 比較の前に外す。検査した実体のパスをそのまま開くので、検査と実際に開くパスがずれない。
 
-import { realpath, lstat, stat, readFile, readdir } from 'node:fs/promises';
+import { realpath, lstat, readlink, stat, readFile, readdir } from 'node:fs/promises';
 import { createReadStream, constants as fsConstants } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -69,16 +69,20 @@ const REASON_ALWAYS = '秘密情報・認証情報・起動ファイルにあた
 // ---------------------------------------------------------------------------
 
 // パスのどこかにこの名前のフォルダがあれば、読み書きとも常に拒否（セグメント一致）
-const SECRET_SEGMENTS = new Set(['.ssh', '.aws', '.gnupg', '.kube', '.docker', '.azure', '.oci', '.password-store']);
-const SECRET_SEQUENCES = [['library', 'keychains']];
+const SECRET_SEGMENTS = new Set(['.ssh', '.aws', '.gnupg', '.kube', '.docker', '.azure', '.oci', '.password-store', '.pulumi']);
+const SECRET_SEQUENCES = [['library', 'keychains'], ['.m2', 'settings.xml'], ['.gradle', 'gradle.properties']];
 
 // 名前（小文字にして比較）が当てはまるファイルは、場所を問わず読み書きとも常に拒否
-const SECRET_NAME_EXACT = new Set(['.npmrc', '.netrc', '.git-credentials', '.pypirc', '.pgpass', '.vault-token']);
+const SECRET_NAME_EXACT = new Set([
+  '.npmrc', '.netrc', '_netrc', '.git-credentials', '.pypirc', '.pgpass', '.vault-token',
+  '.my.cnf', '.s3cfg', '.boto', '.dockercfg',
+]);
 const SECRET_NAME_PATTERNS = [
   /^\.env/, // .env, .env.local, .envrc …
   /^id_(rsa|dsa|ecdsa|ed25519)/, // 秘密鍵（と .pub）
   /\.(pem|key|p12|pfx|ppk|p8|jks|keystore|kdbx)$/,
-  /^\.?credentials/, // credentials, credentials.json, credentials.toml …
+  // credentials, credentials.json, .credentials.json など（credentials-guide.md・credentials.ts は対象外）
+  /^\.?credentials(\.(json|toml|ya?ml|ini|xml|tfrc\.json))?$/,
   /^service-account.*\.json$/,
   /^terraform\.tfstate/,
   /\.tfstate(\.|$)/,
@@ -97,6 +101,9 @@ const WRITE_DENY_SEQUENCES = [
   [['library', 'launchdaemons'], 'Library/LaunchDaemons（起動時に自動実行される）'],
 ];
 const VSCODE_EXEC_FILES = new Set(['tasks.json', 'settings.json', 'launch.json']);
+// 書き込みだけ拒否する名前・連続したフォルダ名（エージェントや Git の設定＝コマンド実行・権限緩和の経路）
+const WRITE_DENY_NAMES = new Set(['.gitconfig']);
+const GIT_BARE_MARK = new Set(['hooks', 'config', 'config.worktree', 'info']);
 
 // 書き込みだけ拒否する cron 関連の絶対パス（小文字・先頭一致）
 const CRON_PREFIXES = [
@@ -107,6 +114,8 @@ const CRON_PREFIXES = [
 
 // 既定モードで、ホーム直下の第1階層がこれに当たれば読み書きとも拒否（「.」始まりに加えて）
 const DEFAULT_HOME_DENY_TOP = new Set(['library', 'bin']);
+// ただしクラウド同期の作業フォルダ（Dropbox・Google Drive・OneDrive・iCloud）は、既定でも許可する
+const LIBRARY_ALLOWED_SECOND = new Set(['cloudstorage', 'mobile documents']);
 
 // ---------------------------------------------------------------------------
 // パスの正規化
@@ -226,7 +235,11 @@ async function loadRoots() {
   }
   // 出力先を省略したときの置き場は、どちらのモードでも許可
   const defaultOut = tmpReal ? path.join(tmpReal, 'firstch-tools-mcp') : null;
-  return { strict, roots, defaultOut, homeReal, tmpReal };
+  const homeLex = stripFirmlink(path.resolve(os.homedir()));
+  const tmpLex = stripFirmlink(path.resolve(os.tmpdir()));
+  const homes = [...new Set([homeReal, homeLex].filter(Boolean))];
+  const tmpExempt = [...new Set([tmpReal, tmpLex, defaultOut].filter(Boolean))];
+  return { strict, roots, defaultOut, homeReal, tmpReal, homes, tmpExempt };
 }
 
 /**
@@ -262,7 +275,8 @@ function matchAlwaysDeny(real, mode, ctx) {
     return { rule: 'secret-name', why: '秘密鍵・環境変数ファイル・認証情報の名前です' };
   }
   const gitAt = segs.indexOf('.git');
-  if (gitAt !== -1 && gitAt < segs.length - 1 && (name === 'config' || name === 'config.worktree')) {
+  const underGit = (gitAt !== -1 && gitAt < segs.length - 1) || (segs.length >= 2 && segs[segs.length - 2].endsWith('.git'));
+  if (underGit && (name === 'config' || name === 'config.worktree')) {
     return { rule: 'secret-name', why: '.git の設定ファイルです（remote の URL にトークンが入りうる）' };
   }
   for (const s of segs) {
@@ -274,23 +288,41 @@ function matchAlwaysDeny(real, mode, ctx) {
     }
   }
   let hiddenHit = null;
-  const homeSegs = ctx.homeReal ? segmentsUnder(ctx.homeReal, real) : null;
+  // ホームは実体と字句（HOME が別名のとき）の両方で見る。一時フォルダの下は隠しエントリの規則から外す（TMPDIR が ~/.tmp でも既定の出力先を使える）
+  let homeSegs = null;
+  for (const h of ctx.homes) {
+    const hs = segmentsUnder(h, real);
+    if (hs && hs.length) {
+      homeSegs = hs;
+      break;
+    }
+  }
+  const inTmp = ctx.tmpExempt.some((t) => isInside(t, real));
   if (homeSegs && homeSegs.length) {
     if (homeSegs[0] === '.config') {
       // 厳格モードで、利用者が ~/.config の2階層以上深いフォルダ（例 ~/.config/app/work）を明示したときだけ外す
       const exempt = ctx.strict && ctx.roots.some((r) => {
-        const rs = segmentsUnder(ctx.homeReal, r);
+        const rs = ctx.homes.map((h) => segmentsUnder(h, r)).find((x) => x && x.length);
         return rs && rs[0] === '.config' && rs.length >= 3 && isInside(r, real);
       });
       if (!exempt) return { rule: 'secret-dir', why: 'ホームの .config は認証情報や設定の置き場です' };
     }
-    if (!ctx.strict && (homeSegs[0].startsWith('.') || DEFAULT_HOME_DENY_TOP.has(homeSegs[0]))) {
+    const cloudLibrary = homeSegs[0] === 'library' && LIBRARY_ALLOWED_SECOND.has(homeSegs[1] || '');
+    if (!ctx.strict && !inTmp && !cloudLibrary && (homeSegs[0].startsWith('.') || DEFAULT_HOME_DENY_TOP.has(homeSegs[0]))) {
       // 書き込み規則のほうが具体的なので、そちらに当たらなかったときに最後に返す
       hiddenHit = { rule: 'home-hidden', why: 'ホーム直下の「.」で始まる名前と Library・bin は、設定・認証情報・個人データの置き場のため、既定モードでは読み書きとも拒否します', env: true };
     }
   }
   if (mode === 'write') {
+    if (WRITE_DENY_NAMES.has(name)) {
+      return { rule: 'write-autorun', why: 'Git のグローバル設定（外部コマンドの実行を仕込める）への書き込みです' };
+    }
     for (let i = 0; i < segs.length; i += 1) {
+      if (segs[i] === '.config' && segs[i + 1] === 'git') return { rule: 'write-autorun', why: '.config/git（Git の設定）への書き込みです' };
+      if (segs[i] === '.claude' && (segs[i + 1] === 'hooks' || /^settings.*\.json$/.test(segs[i + 1] || ''))) {
+        return { rule: 'write-autorun', why: 'Claude Code の設定・hooks（任意のコマンドを実行させられる）への書き込みです' };
+      }
+      if (segs[i] === '.codex' && segs[i + 1] === 'config.toml') return { rule: 'write-autorun', why: 'Codex の設定への書き込みです' };
       if (STARTUP_PREFIXES.some((p) => segs[i].startsWith(p))) {
         return { rule: 'write-startup-file', why: 'シェルの起動ファイルへの書き込みは、次のログインで任意のコマンドが実行される経路になります' };
       }
@@ -301,8 +333,8 @@ function matchAlwaysDeny(real, mode, ctx) {
           }
         }
       }
-      if (segs[i].endsWith('.git') && segs[i + 1] === 'hooks') {
-        return { rule: 'write-autorun', why: 'Git の hooks（コミット時などに自動実行される）への書き込みです' };
+      if (segs[i].endsWith('.git') && (segs[i + 1] === 'hooks' || segs[i + 1] === 'config')) {
+        return { rule: 'write-autorun', why: 'Git の hooks・config（コミット時などに外部コマンドが実行されうる）への書き込みです' };
       }
       if (segs[i] === '.idea' && i < segs.length - 1) return { rule: 'write-autorun', why: '.idea の実行設定への書き込みです' };
       if (segs[i] === '.vscode' && VSCODE_EXEC_FILES.has(segs[i + 1])) return { rule: 'write-autorun', why: '.vscode の実行設定（tasks / settings / launch）への書き込みです' };
@@ -318,6 +350,64 @@ function matchAlwaysDeny(real, mode, ctx) {
     }
   }
   return hiddenHit;
+}
+
+// 入力の字句パス（path.resolve で正規化）と、途中のシンボリックリンクを1つずつ辿ったときに現れる字句パスを集める。
+// 実体のパスだけで判定すると、~/.codex -> ~/dotfiles/codex のようなリンク（stow など）で
+// 「ホーム直下の隠しエントリ」や ".ssh" の規則をすり抜けるため、これらにも同じ規則を掛ける。
+async function lexicalPaths(input) {
+  const out = [];
+  let cur = stripFirmlink(path.resolve(input));
+  out.push(cur);
+  for (let hop = 0; hop < 40; hop += 1) {
+    const { root } = path.parse(cur);
+    const parts = cur.slice(root.length).split(path.sep).filter(Boolean);
+    let prefix = root;
+    let replaced = null;
+    for (let i = 0; i < parts.length; i += 1) {
+      prefix = path.join(prefix, parts[i]);
+      let st;
+      try {
+        st = await lstat(prefix);
+      } catch {
+        break; // 無い・読めない: これより先は辿れない
+      }
+      if (st.isSymbolicLink()) {
+        let target;
+        try {
+          target = await readlink(prefix);
+        } catch {
+          break;
+        }
+        replaced = stripFirmlink(path.resolve(path.dirname(prefix), target, ...parts.slice(i + 1)));
+        break;
+      }
+    }
+    if (!replaced) break;
+    out.push(replaced);
+    cur = replaced;
+  }
+  return out;
+}
+
+// bare リポジトリ・別置きの git ディレクトリ（HEAD・objects/・refs/ が揃う）の hooks / config / info への書き込みか
+async function isGitDirInternalWrite(real) {
+  const isGitDir = async (dir) => {
+    try {
+      const [h, o, r] = await Promise.all([stat(path.join(dir, 'HEAD')), stat(path.join(dir, 'objects')), stat(path.join(dir, 'refs'))]);
+      return h.isFile() && o.isDirectory() && r.isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  let p = real;
+  for (let i = 0; i < 64; i += 1) {
+    const parent = path.dirname(p);
+    if (parent === p) return false;
+    if (GIT_BARE_MARK.has(path.basename(p).toLowerCase()) && (await isGitDir(parent))) return true;
+    p = parent;
+  }
+  return false;
 }
 
 function outsideError(ctx, mode, input) {
@@ -338,7 +428,15 @@ export async function resolveGuarded(input, mode = 'read') {
   const real = await canonicalize(input, mode);
   // 権限などで解決できないパスは、存在・権限を探られないよう「許可外」と同じ文面で断る
   if (real === UNRESOLVABLE) throw outsideError(ctx, mode, input);
-  const hit = matchAlwaysDeny(real, mode, ctx);
+  // 実体のパス・字句のパス・リンクの途中ホップのどれかが常時拒否の規則に当たれば拒否する
+  let hit = null;
+  for (const p of [real, ...(await lexicalPaths(input))]) {
+    hit = matchAlwaysDeny(p, mode, ctx);
+    if (hit) break;
+  }
+  if (!hit && mode === 'write' && (await isGitDirInternalWrite(real))) {
+    hit = { rule: 'write-autorun', why: 'Git ディレクトリ（bare リポジトリ等）の hooks・config・info への書き込みです' };
+  }
   if (hit) {
     throw new PathNotAllowedError(
       hit.rule, mode, input,

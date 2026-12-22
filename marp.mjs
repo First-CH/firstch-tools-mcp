@@ -23,9 +23,9 @@
 // 描画の前に path-guard を通して読み、data URI に置き換える。許可外（許可フォルダの外・秘密情報）の画像を
 // 参照していたら PathNotAllowedError で全体を断る。
 
-import { readFile, writeFile, rm } from 'node:fs/promises';
-import { resolveGuarded, readGuarded } from './path-guard.mjs';
-import { createHash } from 'node:crypto';
+import { readFile, writeFile, rm, mkdtemp } from 'node:fs/promises';
+import { resolveGuarded, readGuarded, statGuarded } from './path-guard.mjs';
+import { createHash, randomBytes } from 'node:crypto';
 import { writeOutput, defaultOutputDir, OutputExistsError } from './fs-safe.mjs';
 import { existsSync } from 'node:fs';
 import { execFile } from 'node:child_process';
@@ -111,8 +111,10 @@ const IMAGE_MIME = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
   '.webp': 'image/webp', '.svg': 'image/svg+xml', '.avif': 'image/avif', '.bmp': 'image/bmp',
 };
-const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+// 出力の膨張を防ぐ上限: 画像1枚・差し込む data URI の累計（同じ画像を何度参照しても毎回数える）・1つの参照先の置換回数
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_IMAGES_TOTAL_BYTES = 60 * 1024 * 1024;
+const MAX_REPLACEMENTS_PER_REF = 50;
 
 const decodeEntities = (s) =>
   s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
@@ -139,38 +141,53 @@ function localPathOf(ref, baseDir) {
   return path.isAbsolute(p) ? p : path.resolve(baseDir, p);
 }
 
+const shortRef = (r) => (String(r).length > 60 ? `${String(r).slice(0, 60)}…` : String(r));
+
 // html / css の中のローカル画像（<img src>・url(...)）を data URI へ。許可外なら PathNotAllowedError。
 // 存在しない・画像でない拡張子のものは触らず（CSP が止める）、unresolved に控える。
 async function inlineLocalImages(texts, baseDir) {
   const cache = new Map();
+  const counts = new Map();
   const unresolved = new Set();
-  let total = 0;
+  let total = 0; // 差し込んだ data URI の累計バイト
   const toDataUri = async (ref) => {
-    if (cache.has(ref)) return cache.get(ref);
-    let out = null;
-    const file = localPathOf(ref, baseDir);
-    if (file) {
-      const mime = IMAGE_MIME[path.extname(file).toLowerCase()];
-      if (!mime) {
-        unresolved.add(ref);
-      } else {
-        let buf = null;
-        try {
-          buf = await readGuarded(file);
-        } catch (e) {
-          if (e && e.code === 'EPATH_NOT_ALLOWED') throw e;
-          unresolved.add(ref); // 無い・読めない
-        }
-        if (buf) {
-          if (buf.length > MAX_IMAGE_BYTES) throw new Error(`画像が大きすぎます（${MAX_IMAGE_BYTES / 1024 / 1024}MB まで）: ${path.basename(file)}`);
-          total += buf.length;
-          if (total > MAX_IMAGES_TOTAL_BYTES) throw new Error(`参照する画像の合計が大きすぎます（${MAX_IMAGES_TOTAL_BYTES / 1024 / 1024}MB まで）`);
-          out = `data:${mime};base64,${buf.toString('base64')}`;
+    if (!cache.has(ref)) {
+      let uri = null;
+      const file = localPathOf(ref, baseDir);
+      if (file) {
+        const mime = IMAGE_MIME[path.extname(file).toLowerCase()];
+        if (!mime) {
+          unresolved.add(ref);
+        } else {
+          let st = null;
+          try {
+            // 読む前に、通常のファイルかとサイズを確かめる（FIFO・デバイス・巨大ファイルを読まない）
+            st = await statGuarded(file);
+          } catch (e) {
+            if (e && e.code === 'EPATH_NOT_ALLOWED') throw e;
+            unresolved.add(ref); // 無い・読めない
+          }
+          if (st) {
+            if (!st.isFile()) throw new Error(`画像として読めません（通常のファイルではありません）: ${path.basename(file)}`);
+            if (st.size > MAX_IMAGE_BYTES) throw new Error(`画像が大きすぎます（1枚 ${MAX_IMAGE_BYTES / 1024 / 1024}MB まで）: ${path.basename(file)}`);
+            const buf = await readGuarded(file);
+            if (buf.length > MAX_IMAGE_BYTES) throw new Error(`画像が大きすぎます（1枚 ${MAX_IMAGE_BYTES / 1024 / 1024}MB まで）: ${path.basename(file)}`);
+            uri = `data:${mime};base64,${buf.toString('base64')}`;
+          }
         }
       }
+      cache.set(ref, uri);
     }
-    cache.set(ref, out);
-    return out;
+    const uri = cache.get(ref);
+    if (uri) {
+      // 差し込むたびに数える（同じ画像を何百回も参照して出力を膨らませる入力を断る）
+      const n = (counts.get(ref) || 0) + 1;
+      counts.set(ref, n);
+      if (n > MAX_REPLACEMENTS_PER_REF) throw new Error(`同じ画像への参照が多すぎます（1つの参照先につき ${MAX_REPLACEMENTS_PER_REF} 回まで）: ${shortRef(ref)}`);
+      total += uri.length;
+      if (total > MAX_IMAGES_TOTAL_BYTES) throw new Error(`埋め込む画像の合計が大きすぎます（${MAX_IMAGES_TOTAL_BYTES / 1024 / 1024}MB まで）`);
+    }
+    return uri;
   };
   const replaceAsync = async (text, re, build) => {
     const parts = [];
@@ -198,12 +215,12 @@ async function inlineLocalImages(texts, baseDir) {
   return { texts: out, unresolved: [...unresolved] };
 }
 
-// CSP: 何も読み込まない（default-src 'none'）。画像・フォントは data: だけ。インラインのスクリプトは
+// CSP: 何も読み込まない（default-src 'none'・base-uri と form-action も禁止）。画像・フォントは data: だけ。インラインのスクリプトは
 // marp-core が付ける自動スケール用のもの（利用者の入力ではない）だけをハッシュで許す。
 export function buildCsp({ allowRemote = false, scriptHashes = [] } = {}) {
   const remote = allowRemote ? ' https: http:' : '';
   const script = scriptHashes.length ? `; script-src ${scriptHashes.map((h) => `'sha256-${h}'`).join(' ')}` : '';
-  return `default-src 'none'; img-src data:${remote}; style-src 'unsafe-inline'${remote}; font-src data:${remote}${script}`;
+  return `default-src 'none'; base-uri 'none'; form-action 'none'; img-src data:${remote}; style-src 'unsafe-inline'${remote}; font-src data:${remote}${script}`;
 }
 
 function scriptHashesOf(html) {
@@ -282,7 +299,8 @@ export function chromeArgs({ htmlFile, pdfPath, userDataDir, allowRemote = false
 }
 
 async function htmlToPdf(chrome, htmlFile, pdfPath, { allowRemote } = {}) {
-  const userDataDir = path.join(os.tmpdir(), `marp-chrome-${process.pid}-${Date.now()}`);
+  // 推測できない名前の専用フォルダ（0700）
+  const userDataDir = await mkdtemp(path.join(os.tmpdir(), 'marp-chrome-'));
   const args = chromeArgs({ htmlFile, pdfPath, userDataDir, allowRemote });
   try {
     await execFileP(chrome, args, { timeout: 60000, maxBuffer: 16 * 1024 * 1024 });
@@ -381,7 +399,9 @@ export async function renderMarp(markdown, opts = {}) {
 
   if (wantPdf) {
     const chrome = findChrome();
-    if (!chrome) {
+    if (!chrome && process.env.MARP_SKIP_PDF === '1') {
+      result.pdf_skipped = 'PDF出力は環境変数 MARP_SKIP_PDF=1 で無効にされています（Chrome は探していません）。';
+    } else if (!chrome) {
       result.pdf_skipped =
         'PDF出力にはローカルの Chrome/Chromium が必要ですが見つかりませんでした。' +
         '環境変数 MARP_CHROME_PATH で実行ファイルを指定できます。' +
@@ -389,9 +409,12 @@ export async function renderMarp(markdown, opts = {}) {
     } else {
       // html を出力しない場合は印刷用の一時HTMLを使う
       let tempHtml;
+      let tempDir;
       if (!htmlForPrint) {
-        tempHtml = path.join(os.tmpdir(), `marp-print-${process.pid}-${Date.now()}.html`);
-        await writeFile(tempHtml, doc);
+        // 推測できない名前の専用フォルダ（0700）に、既存ファイルを開かない 'wx' で書く
+        tempDir = await mkdtemp(path.join(os.tmpdir(), 'marp-print-'));
+        tempHtml = path.join(tempDir, `${randomBytes(8).toString('hex')}.html`);
+        await writeFile(tempHtml, doc, { flag: 'wx', mode: 0o600 });
         htmlForPrint = tempHtml;
       }
       try {
@@ -401,7 +424,7 @@ export async function renderMarp(markdown, opts = {}) {
         delete outputs.pdf;
         result.pdf_skipped = `PDF生成に失敗しました: ${String(e.message || e)}`;
       } finally {
-        if (tempHtml) await rm(tempHtml, { force: true }).catch(() => {});
+        if (tempDir) await rm(tempDir, { recursive: true, force: true }).catch(() => {});
       }
     }
   }
