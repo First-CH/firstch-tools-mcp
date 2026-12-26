@@ -58,6 +58,7 @@ import { renkyuPairTool } from './renkyu-pair.mjs';
 import { gomiDatesTool } from './gomi-calendar.mjs';
 import { postLiftTool } from './post-lift.mjs';
 import { shiftToIcsTool } from './shift-to-ics.mjs';
+import { vttTalkTimeTool } from './vtt-talk-time.mjs';
 import { dotShopfrontTool } from './dot-shopfront.mjs';
 import { kuronuriTailTool } from './kuronuri-tail.mjs';
 import { romajiNameTool } from './romaji-name.mjs';
@@ -2573,6 +2574,27 @@ registerTool(
   async (opts) => {
     await logUsage('shift_to_ics');
     return asText(shiftToIcsTool(opts));
+  },
+);
+
+registerTool(
+  'vtt_talk_time',
+  {
+    title: '会議の字幕（.vtt）から、話した人ごとの時間と割合',
+    description:
+      '会議の字幕（WebVTT。Teams の <v 名前>発言</v> の形と、Zoom の「名前: 発言」の形）の文字列（vtt）から、話した人ごとの {speaker, seconds, meeting_share, talk_share, chars_share} を、話した時間の長い順に返す。' +
+      'seconds は重なりの間も含めて、その人が話していた秒。meeting_share はその人だけが話していた時間÷会議全体（0〜字幕の最後）で、重なり・字幕なしを別に数えるので、全員分と overlap_seconds・no_caption_seconds を合わせると会議全体になる。' +
+      'talk_share は話した人どうしの時間の割合（重なりの間は双方に数える）、chars_share は話した人どうしの文字数（空白を除く）の割合。割合はすべて 0〜1。' +
+      'あわせて meeting_seconds（会議の長さ）・overlap_seconds（重なり）・no_caption_seconds（字幕なし）・unlabeled_cues（話者の名前がない字幕の行数）・format（teams か zoom）を返す。' +
+      '同じ人の続けた発言は、間が2秒以内ならひとつにまとめて数える。時刻の行（00:00:05.000 --> 00:00:08.000）が1つも無いとき・話した人の名前が見つからないとき（半数以上の行に名前が要る）・時刻がすべて0のときは断る。' +
+      '音声や動画からの文字起こし・.docx・会議ツールへの接続・話す割合による評価や順位づけはしない（割合は話した時間の分け方を示す数で、人の評価ではない）。完全ローカル処理・ネットワーク送信なし。',
+    inputSchema: {
+      vtt: z.string().max(20000000).describe('字幕ファイル（.vtt）の中身の文字列。Teams の <v 名前> 形式か Zoom の「名前: 発言」形式'),
+    },
+  },
+  async (opts) => {
+    await logUsage('vtt_talk_time');
+    return asText(vttTalkTimeTool(opts));
   },
 );
 

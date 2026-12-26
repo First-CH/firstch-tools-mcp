@@ -6866,3 +6866,37 @@ console.log('all tests passed');
   }
   console.log('ok path_guard');
 }
+
+// ==================== vtt_talk_time ====================
+{
+  const { vttTalkTimeTool, analyze, roundShares, tableTsv, VttError } = await import('./vtt-talk-time.mjs');
+  const rows = [['00:00:00.000', '00:00:10.000', 'A', 'こんにちは'], ['00:00:08.000', '00:00:12.000', 'B', 'はい'], ['00:00:20.000', '00:00:30.000', 'A', 'では始めます']];
+  const vtt = `WEBVTT\n\n${rows.map(([a, b, w, x]) => `${a} --> ${b}\n<v ${w}>${x}</v>\n`).join('\n')}`;
+  const r = vttTalkTimeTool({ vtt });
+  assert.equal(r.format, 'teams');
+  assert.equal(r.meeting_seconds, 30);
+  assert.equal(r.overlap_seconds, 2);
+  assert.equal(r.no_caption_seconds, 8);
+  assert.deepEqual(r.speakers[0], { speaker: 'A', seconds: 20, meeting_share: 0.6, talk_share: 0.8333, chars_share: 0.8462 });
+  assert.deepEqual(r.speakers[1], { speaker: 'B', seconds: 4, meeting_share: 0.0667, talk_share: 0.1667, chars_share: 0.1538 });
+  // Zoom の「名前: 発言」・SRT の , 区切り
+  const z = vttTalkTimeTool({ vtt: 'WEBVTT\n\n1\n00:05.000 --> 00:12.000\nTaro: Hello: there\n\n2\n00:12,500 --> 00:40,000\nHanako: Sure.\n' });
+  assert.equal(z.format, 'zoom');
+  assert.deepEqual(z.speakers.map((s) => s.speaker), ['Hanako', 'Taro']);
+  // 同じ人の発言は間が2秒以内でまとめ、割合は合計100
+  assert.equal(analyze(vtt).turns.length, 3);
+  assert.deepEqual(roundShares([1 / 3, 1 / 3, 1 / 3]), [34, 33, 33]);
+  assert.match(tableTsv(analyze(vtt), 'en', ' (sample)'), /^Name\tMinutes\t/);
+  assert.match(tableTsv(analyze('WEBVTT\n\n00:00:00.000 --> 00:00:05.000\n<v =SUM(A1)>x</v>\n')), /\n'=SUM\(A1\)\t/);
+  assert.throws(() => vttTalkTimeTool({ vtt: 'こんにちは' }), (e) => e instanceof VttError && e.code === 'NO_CUES');
+  assert.throws(() => vttTalkTimeTool({ vtt: 'WEBVTT\n\n00:00:00.000 --> 00:00:05.000\n名前のない発言\n' }), (e) => e.code === 'NO_SPEAKERS');
+  assert.throws(() => vttTalkTimeTool({}), (e) => e.code === 'NO_VTT');
+  // サイト側の core.js が隣にあれば、コアがバイト一致することを確かめる（CI では飛ばす）
+  const { existsSync, readFileSync } = await import('node:fs');
+  const siteCore = new URL('../FirstCHTools/site/hatsugen-jikan/core.js', import.meta.url);
+  if (existsSync(siteCore)) {
+    const cut = (s) => s.slice(s.indexOf('// ==================== ここからコア'), s.indexOf('// ==================== ここまでコア'));
+    assert.equal(cut(readFileSync(new URL('./vtt-talk-time.mjs', import.meta.url), 'utf8')), cut(readFileSync(siteCore, 'utf8')), 'vtt-talk-time.mjs のコアがサイトの core.js と違う');
+  }
+  console.log('vtt_talk_time ok');
+}

@@ -147,6 +147,7 @@ try {
     'url_params',
     'user_agent_parse',
     'uuid_generate',
+    'vtt_talk_time',
     'wareki_convert',
     'webp_convert',
     'wiki_doc_lint',
@@ -1129,6 +1130,13 @@ try {
   assert.match(si.list, /12\/31\(木\) 夜勤 22:00-翌7:00/);
   const siErr = await request('tools/call', { name: 'shift_to_ics', arguments: { dates_row: '29\t30', my_row: 'A\t早' } }, 2082);
   assert.ok(siErr.result?.isError || siErr.error, `shift_to_ics should refuse an unset symbol: ${JSON.stringify(siErr)}`);
+  // vtt_talk_time: 字幕から話した人ごとの割合。名前の無い字幕は断る
+  const vt = await callTool('vtt_talk_time', { vtt: 'WEBVTT\n\n00:00:00.000 --> 00:00:30.000\n<v 上司>こんにちは</v>\n\n00:00:30.000 --> 00:01:00.000\n<v 部下>はい</v>\n\n00:01:00.000 --> 00:01:20.000\n<v 上司>では始めましょう</v>\n' }, 2091);
+  assert.equal(vt.speakers[0].speaker, '上司', `vtt_talk_time: ${JSON.stringify(vt).slice(0, 300)}`);
+  assert.equal(vt.speakers[0].talk_share, 0.625);
+  assert.equal(vt.meeting_seconds, 80);
+  const vtErr = await request('tools/call', { name: 'vtt_talk_time', arguments: { vtt: 'WEBVTT\n\n00:00:00.000 --> 00:00:05.000\n名前のない発言\n' } }, 2092);
+  assert.ok(vtErr.result?.isError || vtErr.error, `vtt_talk_time should refuse captions with no speaker names: ${JSON.stringify(vtErr)}`);
   // dot_shopfront: 屋号から店先の SVG。日本語の値を受け、看板の文字は <text> で逃がす
   const ds = await callTool('dot_shopfront', { name: '<喫茶>', type: '屋台', time: '夜', size: 'wide' }, 2071);
   assert.equal(ds.width, 1200, `dot_shopfront: ${JSON.stringify(ds).slice(0, 300)}`);
