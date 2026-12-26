@@ -151,7 +151,7 @@ export function pickInputs(datesText, mineText) {
 }
 
 // 自分の行を日付の列に合わせる。名前の列が付いて長いときは先頭を、日付の行にだけ見出しの列があるときは先頭をずらす
-export function alignOffset(dateCells, mineCells, i0, i1 = -1) {
+export function alignOffset(dateCells, mineCells, i0, i1 = -1, isSym = null) {
   const dn = dateCells.length; const sn = mineCells.length;
   if (sn > dn) {
     // 末尾に数字だけの列（合計時間など）があれば、その分は先頭の名前の列に数えない
@@ -159,9 +159,21 @@ export function alignOffset(dateCells, mineCells, i0, i1 = -1) {
     while (n > dn && /^[\d.:]+$/.test(mineCells[n - 1])) n--;
     return n - dn;
   }
-  if (i0 > 0 && sn === dn - i0) return -i0;
-  // 日付の行に見出しと末尾の列（備考など）があり、自分の行は日付の列ぶんだけのとき
-  if (i0 > 0 && i1 >= i0 && sn >= i1 - i0 + 1 && sn <= dn - i0) return -i0;
+  if (i0 > 0 && i1 >= i0 && sn >= i1 - i0 + 1 && sn <= dn - i0) {
+    // 日付の列ぶんより長いときは、先頭が名前の列か末尾が備考の欄かで読みが割れる
+    const len = i1 - i0 + 1;
+    if (sn > len) {
+      if (isSym) {
+        // 日付の列に当たる範囲で、記号でも空欄でもないマス（名前・備考）が少ない読みを選ぶ
+        const stray = (from) => mineCells.slice(from, from + len).filter((c) => c !== '' && !isSym(c)).length;
+        const a = stray(i0); const b = stray(0);
+        if (a !== b) return a < b ? 0 : -i0;
+      }
+      // 決め手が無いときは、末尾が埋まっていれば名前つき（ずらさない）、空欄なら備考の欄
+      if (mineCells[sn - 1] !== '') return 0;
+    }
+    return -i0;
+  }
   return 0;
 }
 
@@ -223,7 +235,7 @@ export function planShifts({ dates, mine, codes = {}, now = todayYmd(), start = 
   const pk = pickInputs(dates, mine);
   const table = buildCodeTable(codes, lang);
   const res = resolveDates(pk.dateCells, { now, start });
-  const offset = alignOffset(pk.dateCells, pk.mineCells, res.i0, res.i1);
+  const offset = alignOffset(pk.dateCells, pk.mineCells, res.i0, res.i1, (c) => table.has(normSym(c)));
   const cols = [];
   const events = [];
   const unset = [];
