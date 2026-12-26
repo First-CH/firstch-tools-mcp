@@ -102,7 +102,7 @@ export function resolveDates(cells, { now = todayYmd(), start = null } = {}) {
   const days = cells.map(() => null);
   const errors = [];
   if (i0 < 0) return { days, errors, i0, i1 };
-  let y = null; let m = null; let prev = 0; let first = true;
+  let y = null; let m = null; let prev = 0; let first = true; let shift = 0;
   for (let i = i0; i <= i1; i++) {
     const c = parsed[i];
     if (!c || c.d === undefined) { errors.push({ col: i + 1, text: cells[i], reason: 'unreadable' }); continue; }
@@ -119,11 +119,14 @@ export function resolveDates(cells, { now = todayYmd(), start = null } = {}) {
       m += 1;
       if (m > 12) { m = 1; y += 1; }
     }
-    if (first && start) { y = start.y; m = start.m; }
+    // 最初の列に年月があるときは、その列を start に合わせて全体を同じ月数だけ動かす（後ろの列の年月まで上書きしない）
+    if (first && start) { if (c.m !== undefined) shift = start.y * 12 + start.m - (y * 12 + m); else { y = start.y; m = start.m; } }
     first = false;
     prev = c.d;
-    if (c.d > daysInMonth(y, m)) { errors.push({ col: i + 1, text: cells[i], reason: 'nodate' }); continue; }
-    days[i] = { y, m, d: c.d, iso: isoOf(y, m, c.d), wd: weekdayOf(y, m, c.d) };
+    const idx = y * 12 + m - 1 + shift;
+    const ey = Math.floor(idx / 12); const em = (idx % 12 + 12) % 12 + 1;
+    if (c.d > daysInMonth(ey, em)) { errors.push({ col: i + 1, text: cells[i], reason: 'nodate' }); continue; }
+    days[i] = { y: ey, m: em, d: c.d, iso: isoOf(ey, em, c.d), wd: weekdayOf(ey, em, c.d) };
   }
   return { days, errors, i0, i1 };
 }
@@ -148,7 +151,7 @@ export function pickInputs(datesText, mineText) {
 }
 
 // 自分の行を日付の列に合わせる。名前の列が付いて長いときは先頭を、日付の行にだけ見出しの列があるときは先頭をずらす
-export function alignOffset(dateCells, mineCells, i0) {
+export function alignOffset(dateCells, mineCells, i0, i1 = -1, isSym = null) {
   const dn = dateCells.length; const sn = mineCells.length;
   if (sn > dn) {
     // 末尾に数字だけの列（合計時間など）があれば、その分は先頭の名前の列に数えない
@@ -156,7 +159,21 @@ export function alignOffset(dateCells, mineCells, i0) {
     while (n > dn && /^[\d.:]+$/.test(mineCells[n - 1])) n--;
     return n - dn;
   }
-  if (i0 > 0 && sn === dn - i0) return -i0;
+  if (i0 > 0 && i1 >= i0 && sn >= i1 - i0 + 1 && sn <= dn - i0) {
+    // 日付の列ぶんより長いときは、先頭が名前の列か末尾が備考の欄かで読みが割れる
+    const len = i1 - i0 + 1;
+    if (sn > len) {
+      if (isSym) {
+        // 日付の列に当たる範囲で、記号でも空欄でもないマス（名前・備考）が少ない読みを選ぶ
+        const stray = (from) => mineCells.slice(from, from + len).filter((c) => c !== '' && !isSym(c)).length;
+        const a = stray(i0); const b = stray(0);
+        if (a !== b) return a < b ? 0 : -i0;
+      }
+      // 決め手が無いときは、末尾が埋まっていれば名前つき（ずらさない）、空欄なら備考の欄
+      if (mineCells[sn - 1] !== '') return 0;
+    }
+    return -i0;
+  }
   return 0;
 }
 
@@ -218,7 +235,7 @@ export function planShifts({ dates, mine, codes = {}, now = todayYmd(), start = 
   const pk = pickInputs(dates, mine);
   const table = buildCodeTable(codes, lang);
   const res = resolveDates(pk.dateCells, { now, start });
-  const offset = alignOffset(pk.dateCells, pk.mineCells, res.i0);
+  const offset = alignOffset(pk.dateCells, pk.mineCells, res.i0, res.i1, (c) => table.has(normSym(c)));
   const cols = [];
   const events = [];
   const unset = [];

@@ -6092,6 +6092,27 @@ console.log('all tests passed');
   assert.throws(() => shiftToIcsTool({ dates_row: '29\t年始\t1', my_row: '早\t早\t早' }), (e) => e.code === 'BAD_DATE');
   assert.throws(() => shiftToIcsTool({ dates_row: '29', my_row: '早', start_month: 'xx' }), (e) => e.code === 'BAD_START_MONTH');
   assert.throws(() => shiftToIcsTool({ my_row: '早' }), (e) => e.code === 'NO_DATES');
+  {
+    const T = (a) => a.join('\t');
+    const d31 = Array.from({ length: 31 }, (_, i) => String(i + 1));
+    const ev = (r) => r.events.map((e) => [e.date, e.title]);
+    // 日付の行に見出しと末尾の列（備考）があり、自分の行は日付の列ぶんだけ → 1列目の記号は1日
+    assert.deepEqual(ev(shiftToIcsTool({ dates_row: T(['氏名', ...d31, '備考']), my_row: T(['早', ...Array(30).fill('休')]), start_month: '2027-01' })), [['2027-01-01', '早番']]);
+    // 同じ表で名前つきの自分の行（備考の欄は貼られていない）→ 名前を日付に数えない
+    assert.deepEqual(ev(shiftToIcsTool({ dates_row: T(['氏名', ...d31, '備考']), my_row: T(['山田', '早', ...Array(29).fill('休'), '遅']), start_month: '2027-01' })), [['2027-01-01', '早番'], ['2027-01-31', '遅番']]);
+    // 名前つきで月末が空欄でも、末尾の空欄を備考の欄と取り違えない
+    assert.deepEqual(ev(shiftToIcsTool({ dates_row: T(['氏名', ...d31, '備考']), my_row: T(['山田', '早', ...Array(29).fill('休'), '']), start_month: '2027-01' })), [['2027-01-01', '早番']]);
+    // 月またぎで最初の列に年月があるとき、start_month は全体を同じ月数だけずらす（後ろの列の年月を上書きしない）
+    const cross = [...Array.from({ length: 11 }, (_, i) => `12/${21 + i}`), ...Array.from({ length: 20 }, (_, i) => `1/${i + 1}`)];
+    const mine = Array(31).fill('休'); mine[0] = '早'; mine[11] = '遅'; mine[30] = '夜';
+    const rc = shiftToIcsTool({ dates_row: T(cross), my_row: T(mine), start_month: '2027-01' });
+    assert.deepEqual([rc.period.start, rc.period.end], ['2027-01-21', '2027-02-20']);
+    assert.deepEqual(ev(rc), [['2027-01-21', '早番'], ['2027-02-01', '遅番'], ['2027-02-20', '夜勤']]);
+    // 年つきの日付でも同じ
+    const crossY = cross.map((c) => `${c.startsWith('12/') ? 2026 : 2027}/${c}`);
+    const ry = shiftToIcsTool({ dates_row: T(crossY), my_row: T(['早', ...Array(30).fill('休')]), start_month: '2027-03' });
+    assert.deepEqual([ry.period.start, ry.period.end], ['2027-03-21', '2027-04-20']);
+  }
   assert.equal(typeof shiftToIcs, 'function');
   // サイト側の core.js が隣にあれば、コアがバイト一致することを確かめる（CI では飛ばす）
   const { existsSync, readFileSync } = await import('node:fs');
