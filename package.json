@@ -356,6 +356,7 @@
     "serp.mjs",
     "css-layout.mjs",
     "wiki-doc-lint.mjs",
+    "vtt-talk-time.mjs",
     "date-holidays.json",
     "vendor/",
     "README.md",
