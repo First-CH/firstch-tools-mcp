@@ -150,6 +150,7 @@ try {
     'vtt_talk_time',
     'wareki_convert',
     'webp_convert',
+    'wp_export_list',
     'wiki_doc_lint',
     'yaml_to_json',
     'zenkaku_convert',
@@ -165,7 +166,7 @@ try {
     'webp_convert', 'marp_render', 'testdata_generate', 'base64_encode', 'html_escape', 'json_to_yaml', 'yaml_to_json',
     'px_rem_convert', 'markdown_table', 'sql_format', 'qr_generate', 'robotstxt_generate', 'case_convert', 'csv_convert',
     'zenkaku_convert', 'html_to_markdown', 'htpasswd_generate', 'openapi_doc_generate', 'lines_process',
-    'csv_excel_fix',
+    'csv_excel_fix', 'wp_export_list',
   ]);
   for (const t of listRes.result.tools) {
     const a = t.annotations || {};
@@ -1130,6 +1131,17 @@ try {
   assert.match(si.list, /12\/31\(木\) 夜勤 22:00-翌7:00/);
   const siErr = await request('tools/call', { name: 'shift_to_ics', arguments: { dates_row: '29\t30', my_row: 'A\t早' } }, 2082);
   assert.ok(siErr.result?.isError || siErr.error, `shift_to_ics should refuse an unset symbol: ${JSON.stringify(siErr)}`);
+  // wp_export_list: 書き出しXMLから状態別・更新年別の件数とCSVのパス。XMLでないものは断る
+  const { writeFileSync: wf } = await import('node:fs');
+  const { defaultOutputDir: dod } = await import('./fs-safe.mjs');
+  const wpDir = await dod();
+  const wpPath = `${wpDir}/e2e-wp-${process.pid}.xml`;
+  wf(wpPath, '<?xml version="1.0"?><rss version="2.0"><channel><wp:wxr_version>1.2</wp:wxr_version><item><title>t</title><link>https://x.example.invalid/?p=1</link><content:encoded><![CDATA[<p>あい</p>]]></content:encoded><wp:post_id>1</wp:post_id><wp:post_modified>2020-01-01 00:00:00</wp:post_modified><wp:status>draft</wp:status><wp:post_type>post</wp:post_type></item></channel></rss>');
+  const wp = await callTool('wp_export_list', { path: wpPath, base_date: '2027-03-31', outputPath: `${wpDir}/e2e-wp-${process.pid}.csv`, overwrite: true }, 2093);
+  assert.equal(wp.hidden, 1, `wp_export_list: ${JSON.stringify(wp).slice(0, 300)}`);
+  assert.equal(wp.by_modified_year['2020'], 1);
+  const wpErr = await request('tools/call', { name: 'wp_export_list', arguments: { path: wpPath.replace('.xml', '.none') } }, 2094);
+  assert.ok(wpErr.result?.isError || wpErr.error, `wp_export_list should refuse a missing file: ${JSON.stringify(wpErr)}`);
   // vtt_talk_time: 字幕から話した人ごとの割合。名前の無い字幕は断る
   const vt = await callTool('vtt_talk_time', { vtt: 'WEBVTT\n\n00:00:00.000 --> 00:00:30.000\n<v 上司>こんにちは</v>\n\n00:00:30.000 --> 00:01:00.000\n<v 部下>はい</v>\n\n00:01:00.000 --> 00:01:20.000\n<v 上司>では始めましょう</v>\n' }, 2091);
   assert.equal(vt.speakers[0].speaker, '上司', `vtt_talk_time: ${JSON.stringify(vt).slice(0, 300)}`);

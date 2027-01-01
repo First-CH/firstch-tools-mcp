@@ -16,7 +16,7 @@ export const TOOLSETS = {
   ],
   seo: [
     'jsonld_generate', 'faq_jsonld_generate', 'llmstxt_generate', 'robotstxt_generate', 'serp_check',
-    'slug_generate', 'ai_vs_search',
+    'slug_generate', 'ai_vs_search', 'wp_export_list',
   ],
   ja: [
     'count_chars', 'zenkaku_convert', 'wareki_convert', 'date_calc', 'fit_to_box', 'invoice_nebiki_check',

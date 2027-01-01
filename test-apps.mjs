@@ -376,9 +376,12 @@ const jsonRes = (obj, status = 200, headers = {}) =>
   } else {
     const src = readFileSync(join(repo, 'functions', '_shared', 'apps-registry.ts'), 'utf8');
     // APPS 配列の各要素の slug と apiPath を出現順に拾う
-    const list = src.slice(src.indexOf('export const APPS'));
+    // 2026-11 以降、実体は ALL_APPS（退役 retired: true を含む）で、APPS はそこから退役を除いたもの
+    const from = src.indexOf('const ALL_APPS');
+    const list = src.slice(from === -1 ? src.indexOf('export const APPS') : from, from === -1 ? undefined : src.indexOf('\n];', from));
     const registry = [];
     for (const entry of list.split(/^  \{\s*$/m).slice(1)) {
+      if (/^    retired:\s*true/m.test(entry)) continue;
       const slug = entry.match(/^    slug:\s*"([^"]+)"/m)?.[1];
       const apiPath = entry.match(/^    apiPath:\s*"([^"]+)"/m)?.[1];
       // ブラウザで完結するアプリと、MCP で提供しない WordPress 診断を除く。

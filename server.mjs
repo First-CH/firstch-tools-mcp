@@ -59,6 +59,7 @@ import { gomiDatesTool } from './gomi-calendar.mjs';
 import { postLiftTool } from './post-lift.mjs';
 import { shiftToIcsTool } from './shift-to-ics.mjs';
 import { vttTalkTimeTool } from './vtt-talk-time.mjs';
+import { wpExportListTool } from './wp-export-list.mjs';
 import { dotShopfrontTool } from './dot-shopfront.mjs';
 import { kuronuriTailTool } from './kuronuri-tail.mjs';
 import { romajiNameTool } from './romaji-name.mjs';
@@ -2595,6 +2596,29 @@ registerTool(
   async (opts) => {
     await logUsage('vtt_talk_time');
     return asText(vttTalkTimeTool(opts));
+  },
+);
+
+registerTool(
+  'wp_export_list',
+  {
+    title: 'WordPressの書き出しXMLから、状態別・更新年別の件数とCSV',
+    description:
+      'WordPress の「ツール→エクスポート→すべてのコンテンツ」で書き出した XML の絶対パス（path）から、投稿（post）と固定ページ（page）の件数を数える（ごみ箱は除く・本番サイトには何も入れない。tools.first-ch.com/wp-kiji-ichiran/ と同一ロジック）。' +
+      '返すのは total（合計）・hidden（公開ページに出ない件数＝公開以外の合計）・by_status（publish・draft・pending・private・future・other の件数。独自の状態は other）・by_modified_year（最終更新年ごとの件数）・no_modified_record（更新日の記録が無い件数）・' +
+      'stale（最終更新が base_date の3年前の日以前の件数。base_date の既定は次の3月31日）・trash（ごみ箱の件数）・csv_path（表と同じ列のCSV〔題名・URL・状態・カテゴリ・公開日・最終更新日・文字数・画像数・alt空・alt属性なし。UTF-8 BOM付き・更新の古い順〕を書いたパス）だけ。' +
+      '文字数はタグ・ショートコード・ブロックコメント・空白を除いた字数、alt空は alt="" か空白だけ、alt属性なしは alt の記述が無い img。本文・メール・題名・URL はこの返り値に含めない（CSV の中には入る）。' +
+      'XML が WordPress の書き出しでないとき・記事が1件も無いときは断る。URL の取得・リダイレクト表・書き換え・削除・SEO採点はしない。完全ローカル処理・ネットワーク送信なし。',
+    inputSchema: {
+      path: z.string().describe('WordPress の書き出し XML の絶対パス'),
+      base_date: z.string().optional().describe('「3年以上更新なし」の基準日（YYYY-MM-DD）。既定は次の3月31日'),
+      outputPath: z.string().optional().describe('CSV の書き出し先の絶対パス。省くと一時フォルダ（firstch-tools-mcp）に書く'),
+      overwrite: z.boolean().optional().describe('outputPath を指定したとき、既存ファイルを上書きするか（既定 false）'),
+    },
+  },
+  async (opts) => {
+    await logUsage('wp_export_list');
+    return asText(await wpExportListTool(opts));
   },
 );
 

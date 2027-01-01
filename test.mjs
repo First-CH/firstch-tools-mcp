@@ -6900,3 +6900,52 @@ console.log('all tests passed');
   }
   console.log('vtt_talk_time ok');
 }
+
+// ==================== wp_export_list ====================
+{
+  const { wpExportListTool, WxrError } = await import('./wp-export-list.mjs');
+  const { writeFileSync, readFileSync, existsSync, mkdtempSync } = await import('node:fs');
+  const os = await import('node:os');
+  const { join } = await import('node:path');
+  const { defaultOutputDir } = await import('./fs-safe.mjs');
+  const dir = await defaultOutputDir();
+  const tmp = mkdtempSync(join(dir, 'wp-'));
+  const item = (id, st, mod, body, type = 'post') => `<item><title>題${id}</title><link>https://x.example.invalid/?p=${id}</link><content:encoded><![CDATA[${body}]]></content:encoded><wp:post_id>${id}</wp:post_id><wp:post_date>2020-01-01 00:00:00</wp:post_date><wp:post_modified>${mod}</wp:post_modified><wp:status>${st}</wp:status><wp:post_type>${type}</wp:post_type></item>`;
+  const xml = `<?xml version="1.0"?><rss version="2.0" xmlns:content="c" xmlns:wp="w"><channel><wp:wxr_version>1.2</wp:wxr_version>`
+    + item(1, 'publish', '2020-02-03 00:00:00', '<p>あいう えお</p><img src=a alt=""><img src=b>')
+    + item(2, 'draft', '2026-05-03 00:00:00', '<p>か</p>')
+    + item(3, 'trash', '2026-05-03 00:00:00', '<p>x</p>')
+    + item(4, 'publish', '0000-00-00 00:00:00', '<p>さ</p>', 'page')
+    + item(5, 'on-hold', '2024-03-31 00:00:00', '<p>し</p>')
+    + '</channel></rss>';
+  const p = join(tmp, 'export.xml');
+  writeFileSync(p, xml);
+  const r = await wpExportListTool({ path: p, base_date: '2027-03-31', outputPath: join(tmp, 'out.csv') });
+  assert.equal(r.total, 4);
+  assert.equal(r.hidden, 2);
+  assert.deepEqual(r.by_status, { publish: 2, draft: 1, pending: 0, private: 0, future: 0, other: 1 });
+  assert.deepEqual(r.by_modified_year, { 2020: 1, 2024: 1, 2026: 1 });
+  assert.equal(r.no_modified_record, 1);
+  assert.equal(r.stale, 2);
+  assert.equal(r.trash, 1);
+  assert.ok(!JSON.stringify(r).includes('題1') && !JSON.stringify(r).includes('example.invalid'));
+  const csv = readFileSync(r.csv_path);
+  assert.deepEqual([...csv.slice(0, 3)], [0xef, 0xbb, 0xbf]);
+  const lines = csv.toString('utf8').slice(1).split('\r\n');
+  assert.equal(lines[0], '題名,URL,状態,カテゴリ,公開日,最終更新日,文字数,画像数,alt空,alt属性なし');
+  assert.ok(lines[1].includes('題4') && lines[1].includes('記録なし'));
+  assert.ok(lines.some((l) => l.startsWith('題1,') && l.endsWith(',5,2,1,1')));
+  // 同じ名前への2回目は上書きしない（outputPath 指定時の既定）
+  await assert.rejects(() => wpExportListTool({ path: p, outputPath: join(tmp, 'out.csv') }), /同名のファイル/);
+  writeFileSync(join(tmp, 'bad.xml'), 'a,b\n1,2');
+  await assert.rejects(() => wpExportListTool({ path: join(tmp, 'bad.xml') }), (e) => e instanceof WxrError && e.code === 'NOT_WXR');
+  await assert.rejects(() => wpExportListTool({}), (e) => e.code === 'NO_PATH');
+  await assert.rejects(() => wpExportListTool({ path: p, base_date: '2027/03/31' }), (e) => e.code === 'BAD_DATE');
+  // サイト側の core.js が隣にあれば、コアがバイト一致することを確かめる（CI では飛ばす）
+  const siteCore = new URL('../FirstCHTools/site/wp-kiji-ichiran/core.js', import.meta.url);
+  if (existsSync(siteCore)) {
+    const cut = (s) => s.slice(s.indexOf('// ==================== ここからコア'), s.indexOf('// ==================== ここまでコア'));
+    assert.equal(cut(readFileSync(new URL('./wp-export-list.mjs', import.meta.url), 'utf8')), cut(readFileSync(siteCore, 'utf8')), 'wp-export-list.mjs のコアがサイトの core.js と違う');
+  }
+  console.log('wp_export_list ok');
+}
