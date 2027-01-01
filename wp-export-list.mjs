@@ -234,10 +234,13 @@ import { join } from 'node:path';
 
 const MAX_BYTES = 300 * 1024 * 1024;
 
+// base_date の既定は今日（画面の基準日の既定と同じ。未来の日付で「3年以上更新なし」を多く数えない）
+function todayIso(now = new Date()) { return isoDay(now.getFullYear(), now.getMonth() + 1, now.getDate()); }
+
 export async function wpExportListTool(opts = {}) {
   const { path, base_date: baseDate, outputPath, overwrite } = opts;
   if (typeof path !== 'string' || !path.trim()) throw new WxrError('NO_PATH', 'path（書き出した XML の絶対パス）を渡してください');
-  const base = baseDate || nextMarch31();
+  const base = baseDate || todayIso();
   if (!staleLine(base)) throw new WxrError('BAD_DATE', 'base_date は YYYY-MM-DD の形で渡してください');
   const buf = await readGuarded(path);
   if (buf.length > MAX_BYTES) throw new WxrError('TOO_BIG', `XML が大きすぎます（${MAX_BYTES / 1024 / 1024}MB まで）。期間やカテゴリで分けて書き出してください`);

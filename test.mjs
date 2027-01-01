@@ -6941,6 +6941,10 @@ console.log('all tests passed');
   await assert.rejects(() => wpExportListTool({ path: join(tmp, 'bad.xml') }), (e) => e instanceof WxrError && e.code === 'NOT_WXR');
   await assert.rejects(() => wpExportListTool({}), (e) => e.code === 'NO_PATH');
   await assert.rejects(() => wpExportListTool({ path: p, base_date: '2027/03/31' }), (e) => e.code === 'BAD_DATE');
+  // base_date を省くと今日（画面の基準日の既定と同じ。次の3月31日ではない）
+  const d0 = new Date();
+  const today = `${d0.getFullYear()}-${String(d0.getMonth() + 1).padStart(2, '0')}-${String(d0.getDate()).padStart(2, '0')}`;
+  assert.equal((await wpExportListTool({ path: p, outputPath: join(tmp, 'out2.csv') })).base_date, today);
   // サイト側の core.js が隣にあれば、コアがバイト一致することを確かめる（CI では飛ばす）
   const siteCore = new URL('../FirstCHTools/site/wp-kiji-ichiran/core.js', import.meta.url);
   if (existsSync(siteCore)) {
