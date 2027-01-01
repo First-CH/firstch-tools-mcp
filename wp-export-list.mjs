@@ -125,21 +125,24 @@ export function parseWxr(xml) {
   return { items, trash, skipped };
 }
 
-/** 複数ファイルに分かれた書き出しを1つにする（同じ ID は先のものを残す） */
+/** 複数ファイルに分かれた書き出しを1つにする（同じサイトの同じ ID は先のものを残し、除いた数を dupes に返す） */
 export function mergeParsed(list) {
   const seen = new Set();
   const items = [];
   let trash = 0;
+  let dupes = 0;
+  const origin = (u) => { const m = /^(https?:\/\/[^/?#]+)/i.exec(String(u || '')); return m ? m[1].toLowerCase() : ''; };
   for (const p of list) {
     trash += p.trash;
     for (const it of p.items) {
-      const k = it.type + ':' + it.id;
-      if (seen.has(k)) continue;
+      // 投稿 ID はサイトごとに振られるので、サイト（URL の先頭）も見る
+      const k = origin(it.url) + '|' + it.type + ':' + it.id;
+      if (seen.has(k)) { dupes++; continue; }
       seen.add(k);
       items.push(it);
     }
   }
-  return { items, trash, skipped: 0 };
+  return { items, trash, skipped: 0, dupes };
 }
 
 const pad = (n) => String(n).padStart(2, '0');
